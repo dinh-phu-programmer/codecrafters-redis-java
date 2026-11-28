@@ -25,7 +25,7 @@ public class Main {
             byte[] buffer = new byte[1024];
             int bytesRead;
             while ((bytesRead = inputStream.read(buffer)) != -1) {
-                clientSocket.getOutputStream().write("PONG\r\n".getBytes());
+                clientSocket.getOutputStream().write("+PONG\r\n".getBytes());
             }
         } catch (IOException e) {
             System.out.println("IOException: " + e.getMessage());
