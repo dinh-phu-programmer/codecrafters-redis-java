@@ -52,7 +52,7 @@ public class Main {
                                     }
                                 }
                                 case String ping when ping.trim().equalsIgnoreCase("ping") -> clientOutputStr.write("+PONG\r\n".getBytes());
-                                default -> clientOutputStr.write("ERR unknown command\r\n".getBytes());
+                                default -> clientOutputStr.write("+ERR unknown command\r\n".getBytes());
                             }
                         }
                     } catch (Exception e) {
