@@ -38,7 +38,7 @@ public class Main {
                         while ((bytesRead = clientInputStr.read(buffer)) != -1) {
                             responseMessages = new String(buffer, 0, bytesRead);
                             switch (responseMessages) {
-                                case String s when s.toLowerCase().startsWith("echo") -> {
+                                case String s when s.trim().toLowerCase().startsWith("echo") -> {
                                     String[] params = s.split(" ");
                                     if (params == null || params.length < 1) {
                                         clientOutputStr.write("invalid echo command".getBytes());
@@ -51,7 +51,8 @@ public class Main {
                                         clientOutputStr.write(responseStringParams.toString().getBytes());
                                     }
                                 }
-                                default -> clientOutputStr.write(responseMessages.getBytes());
+                                case String ping when ping.trim().equalsIgnoreCase("ping") -> clientOutputStr.write("+PONG\r\n".getBytes());
+                                default -> clientOutputStr.write("ERR unknown command\r\n".getBytes());
                             }
                         }
                     } catch (Exception e) {
