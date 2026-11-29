@@ -34,8 +34,25 @@ public class Main {
                     byte[] buffer = new byte[1024];
                     int bytesRead;
                     try {
+                        String responseMessages = null;
                         while ((bytesRead = clientInputStr.read(buffer)) != -1) {
-                            clientOutputStr.write("+PONG\r\n".getBytes());
+                            responseMessages = new String(buffer, 0, bytesRead);
+                            switch (responseMessages) {
+                                case String s when s.toLowerCase().startsWith("echo") -> {
+                                    String[] params = s.split(" ");
+                                    if (params == null || params.length < 1) {
+                                        clientOutputStr.write("invalid echo command".getBytes());
+                                    } else {
+                                        StringBuilder responseStringParams = new StringBuilder();
+                                        for (int i = 1; i < params.length;i++){
+                                            responseStringParams.append(params[i]);
+                                            responseStringParams.append(" ");
+                                        }
+                                        clientOutputStr.write(responseStringParams.toString().getBytes());
+                                    }
+                                }
+                                default -> clientOutputStr.write(responseMessages.getBytes());
+                            }
                         }
                     } catch (Exception e) {
                         throw new RuntimeException(e);
