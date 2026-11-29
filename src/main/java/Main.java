@@ -35,7 +35,7 @@ public class Main {
                     int bytesRead;
                     try {
                         while ((bytesRead = clientInputStr.read(buffer)) != -1) {
-                            clientOutputStr.write(":+PONG\r\n".getBytes());
+                            clientOutputStr.write("+PONG\r\n".getBytes());
                         }
                     } catch (Exception e) {
                         throw new RuntimeException(e);
