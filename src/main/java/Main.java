@@ -72,9 +72,6 @@ public class Main {
                                         if (!allClients.containsKey(uniqueClientId)) yield "$-1\r\n";
                                         Record record = allClients.get(uniqueClientId);
                                         yield record.get(tokens[1]);
-//                                        if (!record.data().containsKey(tokens[1])) yield "$-1\r\n";
-//                                        String result = record.data().get(tokens[1]);
-//                                        yield "$"+result.length()+"\r\n"+result+"\r\n";
                                     }
                                     default -> "-ERR unknown command\r\n";
                                 };
