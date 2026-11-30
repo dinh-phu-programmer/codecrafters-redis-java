@@ -84,6 +84,16 @@ public class Main {
                                                 Arrays.asList(tokens).subList(2, tokens.length));
                                         yield ":" + rpush.data().get(listKey).size() + "\r\n";
                                     }
+                                    case "LRANGE" ->{
+                                        if (tokens.length < 4) yield "-ERR invalid command\r\n";
+                                        if (!clientRPUSH.containsKey(uniqueClientId)) {
+                                            yield "*0\r\n";
+                                        }
+                                        String listKey = tokens[1];
+                                        int start = Integer.parseInt(tokens[2]);
+                                        int stop = Integer.parseInt(tokens[3]);
+                                        yield clientRPUSH.get(uniqueClientId).lRange(listKey,start,stop);
+                                    }
                                     default -> "-ERR unknown command\r\n";
                                 };
                             } else {
