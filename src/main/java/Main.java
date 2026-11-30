@@ -56,17 +56,24 @@ public class Main {
                                         } else {
                                             record = new Record(uniqueClientId, new HashMap<>());
                                         }
-                                        record.set(tokens[1], tokens[2]);
-                                        allClients.put(uniqueClientId,record);
+                                        if (tokens.length == 5){
+                                            long expiredTime = Long.parseLong(tokens[4]);
+                                            record.set(tokens[1], tokens[2], tokens[3],  expiredTime);
+                                        } else if (tokens.length == 3) {
+                                            record.set(tokens[1], tokens[2]);
+                                        } else {
+                                            yield "-ERR unknown command\r\n";
+                                        }
+                                        allClients.put(uniqueClientId, record);
                                         yield "+OK\r\n";
                                     }
                                     case "GET" -> {
                                         if (tokens.length < 2 || tokens[1] == null) yield "-ERR unknown command\r\n";
                                         if (!allClients.containsKey(uniqueClientId)) yield "$-1\r\n";
                                         Record record = allClients.get(uniqueClientId);
-                                        if (!record.data().containsKey(tokens[1])) yield "$-1\r\n";
-//                                        String result = record.data().get(tokens[1]);
                                         yield record.get(tokens[1]);
+//                                        if (!record.data().containsKey(tokens[1])) yield "$-1\r\n";
+//                                        String result = record.data().get(tokens[1]);
 //                                        yield "$"+result.length()+"\r\n"+result+"\r\n";
                                     }
                                     default -> "-ERR unknown command\r\n";
