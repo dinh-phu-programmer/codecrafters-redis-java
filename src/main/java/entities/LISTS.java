@@ -1,0 +1,42 @@
+package entities;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+public record LISTS(String id, Map<String, List<String>> data) {
+
+    public void add(String listKey, List<String> vals) {
+        List<String> arrays = data.getOrDefault(listKey, new ArrayList<>());
+        arrays.addAll(vals);
+        data.put(listKey, arrays);
+    }
+
+    public String lRange(String listKey, int start, int stop) {
+        StringBuilder builder = new StringBuilder();
+        if (!data.containsKey(listKey) || data.get(listKey).isEmpty()) return "*0\r\n";
+        List<String> arrayVal = data.get(listKey);
+        if (start < 0) {
+            if (Math.abs(start) > arrayVal.size()) start = 0;
+            else start = arrayVal.size() + start;
+        }
+        if (stop < 0) {
+            if (Math.abs(stop) > arrayVal.size()) stop = 0;
+            else stop = arrayVal.size() + stop;
+        }
+
+        if (start >= stop) return "*0\r\n";
+        if (stop > arrayVal.size()) stop = arrayVal.size() - 1;
+        builder.append("*").append(stop - start + 1).append("\r\n");
+        while (start <= stop) {
+            String val = arrayVal.get(start);
+            builder.append("$")
+                    .append(val.length())
+                    .append("\r\n")
+                    .append(val)
+                    .append("\r\n");
+            start++;
+        }
+        return builder.toString();
+    }
+}

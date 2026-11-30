@@ -1,4 +1,4 @@
-import entities.RPUSH;
+import entities.LISTS;
 import entities.Record;
 
 import java.io.IOException;
@@ -24,7 +24,7 @@ public class Main {
             serverSocket.setReuseAddress(true);
             ExecutorService executor = Executors.newFixedThreadPool(10);
             Map<String, Record> clientsRecord = new HashMap<>();
-            Map<String, RPUSH> clientRPUSH = new HashMap<>();
+            Map<String, LISTS> clientLists = new HashMap<>();
             while (true) {
                 clientSocket = serverSocket.accept();
                 final InputStream clientInputStr = clientSocket.getInputStream();
@@ -73,26 +73,26 @@ public class Main {
                                     case "RPUSH" -> {
                                         if (tokens.length < 3) yield "-ERR invalid command\r\n";
                                         String listKey = tokens[1];
-                                        RPUSH rpush;
-                                        if (!clientRPUSH.containsKey(uniqueClientId)) {
-                                            rpush= new RPUSH(uniqueClientId, new HashMap<>());
-                                            clientRPUSH.put(uniqueClientId, rpush);
+                                        LISTS LISTS;
+                                        if (!clientLists.containsKey(uniqueClientId)) {
+                                            LISTS = new LISTS(uniqueClientId, new HashMap<>());
+                                            clientLists.put(uniqueClientId, LISTS);
                                         }else {
-                                            rpush = clientRPUSH.get(uniqueClientId);
+                                            LISTS = clientLists.get(uniqueClientId);
                                         }
-                                        rpush.add(listKey,
+                                        LISTS.add(listKey,
                                                 Arrays.asList(tokens).subList(2, tokens.length));
-                                        yield ":" + rpush.data().get(listKey).size() + "\r\n";
+                                        yield ":" + LISTS.data().get(listKey).size() + "\r\n";
                                     }
                                     case "LRANGE" ->{
                                         if (tokens.length < 4) yield "-ERR invalid command\r\n";
-                                        if (!clientRPUSH.containsKey(uniqueClientId)) {
+                                        if (!clientLists.containsKey(uniqueClientId)) {
                                             yield "*0\r\n";
                                         }
                                         String listKey = tokens[1];
                                         int start = Integer.parseInt(tokens[2]);
                                         int stop = Integer.parseInt(tokens[3]);
-                                        yield clientRPUSH.get(uniqueClientId).lRange(listKey,start,stop);
+                                        yield clientLists.get(uniqueClientId).lRange(listKey,start,stop);
                                     }
                                     default -> "-ERR unknown command\r\n";
                                 };
