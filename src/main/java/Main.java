@@ -11,6 +11,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class Main {
+    private static final Map<String, Record> clientsRecord = new HashMap<>();
+    private static final Map<String, LISTS> clientLists = new HashMap<>();
     public static void main(String[] args) {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
         System.out.println("Logs from your program will appear here!");
@@ -23,8 +25,8 @@ public class Main {
             serverSocket = new ServerSocket(port);
             serverSocket.setReuseAddress(true);
             ExecutorService executor = Executors.newFixedThreadPool(10);
-            Map<String, Record> clientsRecord = new HashMap<>();
-            Map<String, LISTS> clientLists = new HashMap<>();
+//            Map<String, Record> clientsRecord = new HashMap<>();
+//            Map<String, LISTS> clientLists = new HashMap<>();
             while (true) {
                 clientSocket = serverSocket.accept();
                 final InputStream clientInputStr = clientSocket.getInputStream();
@@ -73,16 +75,18 @@ public class Main {
                                     case "RPUSH" -> {
                                         if (tokens.length < 3) yield "-ERR invalid command\r\n";
                                         String listKey = tokens[1];
-                                        LISTS LISTS;
-                                        if (!clientLists.containsKey(uniqueClientId)) {
-                                            LISTS = new LISTS(uniqueClientId, new HashMap<>());
-                                            clientLists.put(uniqueClientId, LISTS);
-                                        }else {
-                                            LISTS = clientLists.get(uniqueClientId);
-                                        }
-                                        LISTS.add(listKey,
+                                        LISTS lists = getLISTS(uniqueClientId);
+                                        lists.rPush(listKey,
                                                 Arrays.asList(tokens).subList(2, tokens.length));
-                                        yield ":" + LISTS.data().get(listKey).size() + "\r\n";
+                                        yield ":" + lists.data().get(listKey).size() + "\r\n";
+                                    }
+                                    case "LPUSH" -> {
+                                        if (tokens.length < 3) yield "-ERR invalid command\r\n";
+                                        String listKey = tokens[1];
+                                        LISTS lists = getLISTS(uniqueClientId);
+                                        lists.lPush(listKey,
+                                                Arrays.asList(tokens).subList(2, tokens.length));
+                                        yield ":" + lists.data().get(listKey).size() + "\r\n";
                                     }
                                     case "LRANGE" ->{
                                         if (tokens.length < 4) yield "-ERR invalid command\r\n";
@@ -119,6 +123,17 @@ public class Main {
                 System.out.println("IOException: " + e.getMessage());
             }
         }
+    }
+
+    private static LISTS getLISTS(String uniqueClientId){
+        LISTS lists;
+        if (!clientLists.containsKey(uniqueClientId)) {
+            lists = new LISTS(uniqueClientId, new HashMap<>());
+            clientLists.put(uniqueClientId, lists);
+        }else {
+            lists = clientLists.get(uniqueClientId);
+        }
+        return lists;
     }
 
     private static String[] parseRESP(String input) {

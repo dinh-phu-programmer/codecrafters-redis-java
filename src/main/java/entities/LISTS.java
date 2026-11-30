@@ -1,14 +1,23 @@
 package entities;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 public record LISTS(String id, Map<String, List<String>> data) {
 
-    public void add(String listKey, List<String> vals) {
+    public void rPush(String listKey, List<String> vals) {
         List<String> arrays = data.getOrDefault(listKey, new ArrayList<>());
         arrays.addAll(vals);
+        data.put(listKey, arrays);
+    }
+
+    public void lPush(String listKey, List<String> vals){
+        List<String> arrays = data.getOrDefault(listKey, new ArrayList<>());
+        for (String val : vals){
+            arrays.addFirst(val);
+        }
         data.put(listKey, arrays);
     }
 
