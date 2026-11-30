@@ -73,7 +73,6 @@ public class Main {
                                     case "RPUSH" -> {
                                         if (tokens.length < 3) yield "-ERR invalid command\r\n";
                                         String listKey = tokens[1];
-                                        String arrayVal = tokens[2];
                                         RPUSH rpush;
                                         if (!clientRPUSH.containsKey(uniqueClientId)) {
                                             rpush= new RPUSH(uniqueClientId, new HashMap<>());
@@ -81,7 +80,8 @@ public class Main {
                                         }else {
                                             rpush = clientRPUSH.get(uniqueClientId);
                                         }
-                                        rpush.add(listKey, arrayVal);
+                                        rpush.add(listKey,
+                                                Arrays.asList(tokens).subList(2, tokens.length));
                                         yield ":" + rpush.data().get(listKey).size() + "\r\n";
                                     }
                                     default -> "-ERR unknown command\r\n";
