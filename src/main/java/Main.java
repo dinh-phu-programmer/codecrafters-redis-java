@@ -1,3 +1,4 @@
+import entities.RPUSH;
 import entities.Record;
 
 import java.io.IOException;
@@ -5,14 +6,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.stream.Collectors;
 
 public class Main {
     public static void main(String[] args) {
@@ -27,7 +23,8 @@ public class Main {
             serverSocket = new ServerSocket(port);
             serverSocket.setReuseAddress(true);
             ExecutorService executor = Executors.newFixedThreadPool(10);
-            Map<String, Record> allClients = new HashMap<>();
+            Map<String, Record> clientsRecord = new HashMap<>();
+            Map<String, RPUSH> clientRPUSH = new HashMap<>();
             while (true) {
                 clientSocket = serverSocket.accept();
                 final InputStream clientInputStr = clientSocket.getInputStream();
@@ -51,8 +48,8 @@ public class Main {
                                     case "SET" -> {
                                         if (tokens.length < 3) yield "-ERR unknown command\r\n";
                                         Record record;
-                                        if (allClients.containsKey(uniqueClientId)) {
-                                            record = allClients.get(uniqueClientId);
+                                        if (clientsRecord.containsKey(uniqueClientId)) {
+                                            record = clientsRecord.get(uniqueClientId);
                                         } else {
                                             record = new Record(uniqueClientId, new HashMap<>());
                                         }
@@ -64,14 +61,23 @@ public class Main {
                                         } else {
                                             yield "-ERR unknown command\r\n";
                                         }
-                                        allClients.put(uniqueClientId, record);
+                                        clientsRecord.put(uniqueClientId, record);
                                         yield "+OK\r\n";
                                     }
                                     case "GET" -> {
                                         if (tokens.length < 2 || tokens[1] == null) yield "-ERR unknown command\r\n";
-                                        if (!allClients.containsKey(uniqueClientId)) yield "$-1\r\n";
-                                        Record record = allClients.get(uniqueClientId);
+                                        if (!clientsRecord.containsKey(uniqueClientId)) yield "$-1\r\n";
+                                        Record record = clientsRecord.get(uniqueClientId);
                                         yield record.get(tokens[1]);
+                                    }
+                                    case "RPUSH" ->{
+                                        if (tokens.length < 3) yield "-ERR invalid command\r\n";
+                                        String listKey = tokens[1];
+                                        String arrayVal = tokens[2];
+                                        RPUSH rpush = clientRPUSH.getOrDefault(uniqueClientId, new RPUSH(uniqueClientId, new HashMap<>()));
+                                        clientRPUSH.put(uniqueClientId, rpush);
+                                        rpush.add(listKey, arrayVal);
+                                        yield ":"+rpush.data().get(listKey).size()+"\r\n";
                                     }
                                     default -> "-ERR unknown command\r\n";
                                 };
