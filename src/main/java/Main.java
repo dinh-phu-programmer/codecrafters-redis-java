@@ -76,7 +76,7 @@ public class Main {
                                         String arrayVal = tokens[2];
                                         RPUSH rpush;
                                         if (!clientRPUSH.containsKey(uniqueClientId)) {
-                                            rpush= new RPUSH(uniqueClientId, new HashMap<>())
+                                            rpush= new RPUSH(uniqueClientId, new HashMap<>());
                                             clientRPUSH.put(uniqueClientId, rpush);
                                         }else {
                                             rpush = clientRPUSH.get(uniqueClientId);
