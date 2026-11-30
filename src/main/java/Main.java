@@ -53,9 +53,9 @@ public class Main {
                                         } else {
                                             record = new Record(uniqueClientId, new HashMap<>());
                                         }
-                                        if (tokens.length == 5){
+                                        if (tokens.length == 5) {
                                             long expiredTime = Long.parseLong(tokens[4]);
-                                            record.set(tokens[1], tokens[2], tokens[3],  expiredTime);
+                                            record.set(tokens[1], tokens[2], tokens[3], expiredTime);
                                         } else if (tokens.length == 3) {
                                             record.set(tokens[1], tokens[2]);
                                         } else {
@@ -70,14 +70,19 @@ public class Main {
                                         Record record = clientsRecord.get(uniqueClientId);
                                         yield record.get(tokens[1]);
                                     }
-                                    case "RPUSH" ->{
+                                    case "RPUSH" -> {
                                         if (tokens.length < 3) yield "-ERR invalid command\r\n";
                                         String listKey = tokens[1];
                                         String arrayVal = tokens[2];
-                                        RPUSH rpush = clientRPUSH.getOrDefault(uniqueClientId, new RPUSH(uniqueClientId, new HashMap<>()));
-                                        clientRPUSH.put(uniqueClientId, rpush);
+                                        RPUSH rpush;
+                                        if (!clientRPUSH.containsKey(uniqueClientId)) {
+                                            rpush= new RPUSH(uniqueClientId, new HashMap<>())
+                                            clientRPUSH.put(uniqueClientId, rpush);
+                                        }else {
+                                            rpush = clientRPUSH.get(uniqueClientId);
+                                        }
                                         rpush.add(listKey, arrayVal);
-                                        yield ":"+rpush.data().get(listKey).size()+"\r\n";
+                                        yield ":" + rpush.data().get(listKey).size() + "\r\n";
                                     }
                                     default -> "-ERR unknown command\r\n";
                                 };
