@@ -13,9 +13,9 @@ public record LISTS(String id, Map<String, List<String>> data) {
         data.put(listKey, arrays);
     }
 
-    public void lPush(String listKey, List<String> vals){
+    public void lPush(String listKey, List<String> vals) {
         List<String> arrays = data.getOrDefault(listKey, new ArrayList<>());
-        for (String val : vals){
+        for (String val : vals) {
             arrays.addFirst(val);
         }
         data.put(listKey, arrays);
@@ -49,15 +49,35 @@ public record LISTS(String id, Map<String, List<String>> data) {
         return builder.toString();
     }
 
-    public String lLen(String listKey){
+    public String lLen(String listKey) {
         if (!data.containsKey(listKey) || data.get(listKey).isEmpty()) return ":0\r\n";
-        return ":"+data.get(listKey).size()+"\r\n";
+        return ":" + data.get(listKey).size() + "\r\n";
     }
 
-    public String lPop(String listKey){
+    public String lPop(String listKey) {
+        return lPop(listKey, 0);
+    }
+
+    public String lPop(String listKey, int removeLength) {
         if (!data.containsKey(listKey) || data.get(listKey).isEmpty()) return "$-1\r\n";
         List<String> arrayVal = data.get(listKey);
-        String removeData = arrayVal.removeFirst();
-        return "$"+removeData.length()+"\r\n"+removeData+"\r\n";
+        if (removeLength == 0) {
+            String removeData = arrayVal.removeFirst();
+            return "$" + removeData.length() + "\r\n" + removeData + "\r\n";
+        }
+        StringBuilder builder = new StringBuilder();
+        builder.append("*")
+                .append(removeLength)
+                .append("\r\n");
+        int count=0;
+        while(count< removeLength){
+            String removeData = arrayVal.removeFirst();
+            builder.append("$")
+                    .append(removeData.length())
+                    .append("\r\n");
+            count++;
+        }
+
+        return builder.toString();
     }
 }

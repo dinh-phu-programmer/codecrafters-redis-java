@@ -1,15 +1,10 @@
 package entities;
 
 import java.util.Map;
-import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 public record Record(String id, Map<String, String> data, ScheduledExecutorService scheduler) {
-
-    public Record(String id, Map<String, String> data) {
-        this(id, data, Executors.newScheduledThreadPool(2));
-    }
 
     public String get(String key) {
         if (data.containsKey(key)) {

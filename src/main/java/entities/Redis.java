@@ -11,11 +11,13 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 
 public class Redis {
     private static final Map<String, Record> clientsRecord = new HashMap<>();
     private static final Map<String, LISTS> clientLists = new HashMap<>();
     private static final ExecutorService executor = Executors.newFixedThreadPool(10);
+    private static final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(5);
     private final int PORT = 6379;
 
     public void operation() {
@@ -53,7 +55,7 @@ public class Redis {
                                         if (clientsRecord.containsKey(uniqueClientId)) {
                                             record = clientsRecord.get(uniqueClientId);
                                         } else {
-                                            record = new Record(uniqueClientId, new HashMap<>());
+                                            record = new Record(uniqueClientId, new HashMap<>(), scheduler);
                                         }
                                         if (tokens.length == 5) {
                                             long expiredTime = Long.parseLong(tokens[4]);
@@ -107,6 +109,11 @@ public class Redis {
                                     case "LPOP" -> {
                                         if (!clientLists.containsKey(uniqueClientId)) {
                                             yield "$-1\r\n";
+                                        }
+                                        if (tokens.length == 3){
+                                            int removeLength = Integer.parseInt(tokens[2]);
+
+                                            yield clientLists.get(uniqueClientId).lPop(tokens[1], removeLength);
                                         }
                                         yield clientLists.get(uniqueClientId).lPop(tokens[1]);
                                     }
