@@ -93,13 +93,19 @@ public record LISTS(String id, Map<String, List<String>> data) {
         return builder.toString();
     }
 
-    public String bLpop(String listKey, int removeLength , int expiredTime, Lock lock, Condition threadCondition) throws InterruptedException {
+    public String bLpop(String listKey, int removeLength , int expiredTime, Lock lock, Condition threadCondition)  {
         data.computeIfAbsent(listKey, k -> new ArrayList<>());
         if (!data.get(listKey).isEmpty()) return lPop(listKey,removeLength);
 
         lock.lock();
         System.out.println("waiting");
-        threadCondition.await();
+        try {
+            threadCondition.await();
+        } catch (InterruptedException e) {
+            throw new RuntimeException(e);
+        }finally {
+            lock.unlock();
+        }
         System.out.println("processing");
         return "";
     }

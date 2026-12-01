@@ -35,7 +35,6 @@ public class Redis {
         try {
             serverSocket = new ServerSocket(PORT);
             serverSocket.setReuseAddress(true);
-            final Condition threadCondition = lock.newCondition();
 
             while (true) {
                 clientSocket = serverSocket.accept();
@@ -44,6 +43,8 @@ public class Redis {
                 final String uniqueClientId = UUID.randomUUID().toString();
 
                 executor.submit(() -> {
+                    final Condition threadCondition = lock.newCondition();
+
                     byte[] buffer = new byte[1024];
                     int bytesRead;
                     try {
@@ -85,9 +86,11 @@ public class Redis {
                                     case "RPUSH" -> {
                                         if (tokens.length < 3) yield "-ERR invalid command\r\n";
                                         String listKey = tokens[1];
+                                        threadCondition.signal();
 //                                        LISTS lists = getLISTS(uniqueClientId);
                                         redisLists.rPush(listKey,
                                                 Arrays.asList(tokens).subList(2, tokens.length));
+                                        lock.unlock();
                                         yield ":" + redisLists.data().get(listKey).size() + "\r\n";
                                     }
                                     case "LPUSH" -> {
