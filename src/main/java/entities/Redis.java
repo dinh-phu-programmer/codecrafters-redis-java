@@ -145,7 +145,7 @@ public class Redis {
                                             String val = redisLists.lPop(tokens[1], 0);
                                             yield  generateBLPopResult(tokens[1], val);
                                         }
-                                        redisLists.data().computeIfAbsent(tokens[1], k -> new ArrayList<>());
+//                                        redisLists.data().computeIfAbsent(tokens[1], k -> new ArrayList<>());
                                         lock.lock();
                                         System.out.println("waiting");
                                         try {
@@ -156,7 +156,7 @@ public class Redis {
                                             lock.unlock();
                                         }
                                         System.out.println("processing");
-                                        String val = redisLists.lPop(tokens[1], 0);
+                                        String val = redisLists.data().get(tokens[1]).removeFirst();
 
                                         yield generateBLPopResult(tokens[1], val);
                                     }
