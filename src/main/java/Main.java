@@ -17,7 +17,6 @@ public class Main {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
         System.out.println("Logs from your program will appear here!");
 
-//      Uncomment the code below to pass the first stage
         final int port = 6379;
         ServerSocket serverSocket = null;
         Socket clientSocket = null;
@@ -25,8 +24,6 @@ public class Main {
             serverSocket = new ServerSocket(port);
             serverSocket.setReuseAddress(true);
             ExecutorService executor = Executors.newFixedThreadPool(10);
-//            Map<String, Record> clientsRecord = new HashMap<>();
-//            Map<String, LISTS> clientLists = new HashMap<>();
             while (true) {
                 clientSocket = serverSocket.accept();
                 final InputStream clientInputStr = clientSocket.getInputStream();
@@ -97,6 +94,12 @@ public class Main {
                                         int start = Integer.parseInt(tokens[2]);
                                         int stop = Integer.parseInt(tokens[3]);
                                         yield clientLists.get(uniqueClientId).lRange(listKey,start,stop);
+                                    }
+                                    case "LLEN" -> {
+                                        if (!clientLists.containsKey(uniqueClientId)) {
+                                            yield ":0\r\n";
+                                        }
+                                        yield clientLists.get(uniqueClientId).lLen(tokens[1]);
                                     }
                                     default -> "-ERR unknown command\r\n";
                                 };

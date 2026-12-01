@@ -48,4 +48,9 @@ public record LISTS(String id, Map<String, List<String>> data) {
         }
         return builder.toString();
     }
+
+    public String lLen(String listKey){
+        if (!data.containsKey(listKey) || data.get(listKey).isEmpty()) return ":0\r\n";
+        return ":"+data.get(listKey).size()+"\r\n";
+    }
 }
