@@ -88,7 +88,7 @@ public class Redis {
 //                                        LISTS lists = getLISTS(uniqueClientId);
                                             redisLists.rPush(listKey,
                                                     Arrays.asList(tokens).subList(2, tokens.length));
-                                            threadCondition.signal();
+                                            threadCondition.signalAll();
 
                                         } finally {
                                             lock.unlock();
@@ -104,7 +104,7 @@ public class Redis {
 //                                        LISTS lists = getLISTS(uniqueClientId);
                                             redisLists.lPush(listKey,
                                                     Arrays.asList(tokens).subList(2, tokens.length));
-                                            threadCondition.signal();
+                                            threadCondition.signalAll();
 
                                         } finally {
                                             lock.unlock();
@@ -141,23 +141,17 @@ public class Redis {
                                         yield redisLists.lPop(tokens[1]);
                                     }
                                     case "BLPOP" -> {
-                                        if (redisLists.data().get(tokens[1])!=null && !redisLists.data().get(tokens[1]).isEmpty()) {
-                                            String val = redisLists.lPop(tokens[1], 0);
-                                            yield  generateBLPopResult(tokens[1], val);
-                                        }
-//                                        redisLists.data().computeIfAbsent(tokens[1], k -> new ArrayList<>());
+                                        String val;
                                         lock.lock();
-                                        System.out.println("waiting");
                                         try {
-                                            threadCondition.await();
-                                        } catch (InterruptedException e) {
-                                            throw new RuntimeException(e);
+                                            List<String> list;
+                                            while ((list = redisLists.data().get(tokens[1])) == null || list.isEmpty()) {
+                                                threadCondition.await();
+                                            }
+                                            val = list.removeFirst();
                                         } finally {
                                             lock.unlock();
                                         }
-                                        System.out.println("processing");
-                                        String val = redisLists.data().get(tokens[1]).removeFirst();
-
                                         yield generateBLPopResult(tokens[1], val);
                                     }
                                     default -> "-ERR unknown command\r\n";
