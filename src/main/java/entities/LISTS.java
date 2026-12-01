@@ -57,6 +57,7 @@ public record LISTS(String id, Map<String, List<String>> data) {
     public String lPop(String listKey){
         if (!data.containsKey(listKey) || data.get(listKey).isEmpty()) return "$-1\r\n";
         List<String> arrayVal = data.get(listKey);
-        return "$"+arrayVal.size()+"\r\n"+arrayVal.removeFirst()+"\r\n";
+        String removeData = arrayVal.removeFirst();
+        return "$"+removeData.length()+"\r\n"+removeData+"\r\n";
     }
 }
