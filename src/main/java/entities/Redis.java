@@ -5,10 +5,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.UUID;
+import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -24,7 +21,8 @@ public class Redis {
     private static final LISTS redisLists = new LISTS("global", new HashMap<>());
     private static final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(5);
     private final int PORT = 6379;
-    final Lock lock = new ReentrantLock();
+   private final Lock lock = new ReentrantLock();
+   private final Condition threadCondition = lock.newCondition();
 
     public void operation() {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -43,7 +41,6 @@ public class Redis {
                 final String uniqueClientId = UUID.randomUUID().toString();
 
                 executor.submit(() -> {
-                    final Condition threadCondition = lock.newCondition();
 
                     byte[] buffer = new byte[1024];
                     int bytesRead;
@@ -86,19 +83,34 @@ public class Redis {
                                     case "RPUSH" -> {
                                         if (tokens.length < 3) yield "-ERR invalid command\r\n";
                                         String listKey = tokens[1];
-                                        threadCondition.signal();
+                                        lock.lock();
+                                        try{
 //                                        LISTS lists = getLISTS(uniqueClientId);
-                                        redisLists.rPush(listKey,
-                                                Arrays.asList(tokens).subList(2, tokens.length));
-                                        lock.unlock();
+                                            redisLists.rPush(listKey,
+                                                    Arrays.asList(tokens).subList(2, tokens.length));
+                                            threadCondition.signal();
+
+                                        }finally {
+                                            lock.unlock();
+                                        }
+
                                         yield ":" + redisLists.data().get(listKey).size() + "\r\n";
                                     }
                                     case "LPUSH" -> {
                                         if (tokens.length < 3) yield "-ERR invalid command\r\n";
                                         String listKey = tokens[1];
+                                        lock.lock();
+                                        try{
+//                                        LISTS lists = getLISTS(uniqueClientId);
+                                            redisLists.lPush(listKey,
+                                                    Arrays.asList(tokens).subList(2, tokens.length));
+                                            threadCondition.signal();
+
+                                        }finally {
+                                            lock.unlock();
+                                        }
 //                                        LISTS redisLists = getLISTS(uniqueClientId);
-                                        redisLists.lPush(listKey,
-                                                Arrays.asList(tokens).subList(2, tokens.length));
+
                                         yield ":" + redisLists.data().get(listKey).size() + "\r\n";
                                     }
                                     case "LRANGE" -> {
@@ -129,13 +141,19 @@ public class Redis {
                                         yield redisLists.lPop(tokens[1]);
                                     }
                                     case "BLPOP" -> {
-
-                                        if (tokens.length == 3){
-                                            int removeLength = Integer.parseInt(tokens[2]);
-
-                                            yield redisLists.bLpop(tokens[1], removeLength,0, lock, threadCondition);
+                                        redisLists.data().computeIfAbsent(tokens[1], k -> new ArrayList<>());
+                                        if (!redisLists.data().get(tokens[1]).isEmpty()) yield  redisLists.lPop(tokens[1], 0);
+                                        lock.lock();
+                                        System.out.println("waiting");
+                                        try {
+                                            threadCondition.await();
+                                        } catch (InterruptedException e) {
+                                            throw new RuntimeException(e);
+                                        }finally {
+                                            lock.unlock();
                                         }
-                                        yield redisLists.bLpop(tokens[1], 0, 0, lock, threadCondition);
+                                        System.out.println("processing");
+                                       yield redisLists.lPop(tokens[1], 0);
                                     }
                                     default -> "-ERR unknown command\r\n";
                                 };
