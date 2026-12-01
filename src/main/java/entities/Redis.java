@@ -153,7 +153,14 @@ public class Redis {
                                             lock.unlock();
                                         }
                                         System.out.println("processing");
-                                       yield redisLists.lPop(tokens[1], 0);
+                                        StringBuilder builder= new StringBuilder();
+                                       yield  builder.append("*2\r\n")
+                                                .append("$")
+                                                .append(tokens[1].length())
+                                                .append("\r\n")
+                                                .append(tokens[1]).append("\r\n")
+                                                .append(redisLists.lPop(tokens[1], 0))
+                                                .toString();
                                     }
                                     default -> "-ERR unknown command\r\n";
                                 };
