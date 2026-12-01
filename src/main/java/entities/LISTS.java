@@ -1,16 +1,26 @@
 package entities;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
 
 public record LISTS(String id, Map<String, List<String>> data) {
-
+//    private final Lock lock = new ReentrantLock();
+//    private final Condition threadCondition = lock.newCondition();
+//    public LISTS(String id, Map<String, List<String>> data){
+//        this(id, data, new ReentrantLock(), )
+//    }
     public void rPush(String listKey, List<String> vals) {
         List<String> arrays = data.getOrDefault(listKey, new ArrayList<>());
         arrays.addAll(vals);
         data.put(listKey, arrays);
+    }
+
+    public boolean containsKey(String listKey){
+        return data.containsKey(listKey);
     }
 
     public void lPush(String listKey, List<String> vals) {
@@ -81,5 +91,16 @@ public record LISTS(String id, Map<String, List<String>> data) {
         }
 
         return builder.toString();
+    }
+
+    public String bLpop(String listKey, int removeLength , int expiredTime, Lock lock, Condition threadCondition) throws InterruptedException {
+        data.computeIfAbsent(listKey, k -> new ArrayList<>());
+        if (!data.get(listKey).isEmpty()) return lPop(listKey,removeLength);
+
+        lock.lock();
+        System.out.println("waiting");
+        threadCondition.await();
+        System.out.println("processing");
+        return "";
     }
 }
