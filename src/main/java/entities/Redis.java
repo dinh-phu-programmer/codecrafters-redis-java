@@ -15,14 +15,14 @@ import java.util.concurrent.locks.ReentrantLock;
 
 public class Redis {
     private static final Map<String, Record> clientsRecord = new HashMap<>();
-//    private static final Map<String, LISTS> clientLists = new HashMap<>();
+    //    private static final Map<String, LISTS> clientLists = new HashMap<>();
     private static final ExecutorService executor = Executors.newFixedThreadPool(10);
-//    private static final Map<String, LISTS>  listsMap = new HashMap<>();
+    //    private static final Map<String, LISTS>  listsMap = new HashMap<>();
     private static final LISTS redisLists = new LISTS("global", new HashMap<>());
     private static final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(5);
     private final int PORT = 6379;
-   private final Lock lock = new ReentrantLock();
-   private final Condition threadCondition = lock.newCondition();
+    private final Lock lock = new ReentrantLock();
+    private final Condition threadCondition = lock.newCondition();
 
     public void operation() {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -84,13 +84,13 @@ public class Redis {
                                         if (tokens.length < 3) yield "-ERR invalid command\r\n";
                                         String listKey = tokens[1];
                                         lock.lock();
-                                        try{
+                                        try {
 //                                        LISTS lists = getLISTS(uniqueClientId);
                                             redisLists.rPush(listKey,
                                                     Arrays.asList(tokens).subList(2, tokens.length));
                                             threadCondition.signal();
 
-                                        }finally {
+                                        } finally {
                                             lock.unlock();
                                         }
 
@@ -100,13 +100,13 @@ public class Redis {
                                         if (tokens.length < 3) yield "-ERR invalid command\r\n";
                                         String listKey = tokens[1];
                                         lock.lock();
-                                        try{
+                                        try {
 //                                        LISTS lists = getLISTS(uniqueClientId);
                                             redisLists.lPush(listKey,
                                                     Arrays.asList(tokens).subList(2, tokens.length));
                                             threadCondition.signal();
 
-                                        }finally {
+                                        } finally {
                                             lock.unlock();
                                         }
 //                                        LISTS redisLists = getLISTS(uniqueClientId);
@@ -133,7 +133,7 @@ public class Redis {
                                         if (!redisLists.containsKey(tokens[1])) {
                                             yield "$-1\r\n";
                                         }
-                                        if (tokens.length == 3){
+                                        if (tokens.length == 3) {
                                             int removeLength = Integer.parseInt(tokens[2]);
 
                                             yield redisLists.lPop(tokens[1], removeLength);
@@ -141,31 +141,24 @@ public class Redis {
                                         yield redisLists.lPop(tokens[1]);
                                     }
                                     case "BLPOP" -> {
+                                        if (!redisLists.data().get(tokens[1]).isEmpty()) {
+                                            String val = redisLists.lPop(tokens[1], 0);
+                                            yield  generateBLPopResult(tokens[1], val);
+                                        }
                                         redisLists.data().computeIfAbsent(tokens[1], k -> new ArrayList<>());
-                                        if (!redisLists.data().get(tokens[1]).isEmpty()) yield  redisLists.lPop(tokens[1], 0);
                                         lock.lock();
                                         System.out.println("waiting");
                                         try {
                                             threadCondition.await();
                                         } catch (InterruptedException e) {
                                             throw new RuntimeException(e);
-                                        }finally {
+                                        } finally {
                                             lock.unlock();
                                         }
                                         System.out.println("processing");
-                                        StringBuilder builder= new StringBuilder();
                                         String val = redisLists.lPop(tokens[1], 0);
-                                         builder.append("*2")
-                                                 .append("\r\n")
-                                                .append("$")
-                                                .append(tokens[1].length())
-                                                .append("\r\n")
-                                                .append(tokens[1]).append("\r\n")
-                                                .append("$").append(val.length()).append("\r\n")
-                                                 .append(val).append("\r\n")
-                                                ;
-                                        System.out.println(builder);
-                                         yield  builder.toString();
+
+                                        yield generateBLPopResult(tokens[1], val);
                                     }
                                     default -> "-ERR unknown command\r\n";
                                 };
@@ -216,6 +209,18 @@ public class Redis {
 //        }
 //        return lists;
 //    }
+
+    private String generateBLPopResult(String tokens,String val){
+        StringBuilder builder = new StringBuilder();
+        return builder.append("*2")
+                .append("\r\n")
+                .append("$")
+                .append(tokens.length())
+                .append("\r\n")
+                .append(tokens).append("\r\n")
+                .append("$").append(val.length()).append("\r\n")
+                .append(val).append("\r\n").toString();
+    }
 
     private String[] parseRESP(String input) {
         if (input.startsWith("*")) {
