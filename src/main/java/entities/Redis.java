@@ -141,7 +141,7 @@ public class Redis {
                                         yield redisLists.lPop(tokens[1]);
                                     }
                                     case "BLPOP" -> {
-                                        if (!redisLists.data().get(tokens[1]).isEmpty()) {
+                                        if (redisLists.data().get(tokens[1])!=null && !redisLists.data().get(tokens[1]).isEmpty()) {
                                             String val = redisLists.lPop(tokens[1], 0);
                                             yield  generateBLPopResult(tokens[1], val);
                                         }
