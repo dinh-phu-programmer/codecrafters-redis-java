@@ -105,7 +105,7 @@ public class Main {
                                         if (!clientLists.containsKey(uniqueClientId)) {
                                             yield "$-1\r\n";
                                         }
-                                        yield "$"+clientLists.get(uniqueClientId).lPop(tokens[1])+"\r\n";
+                                        yield clientLists.get(uniqueClientId).lPop(tokens[1]);
                                     }
                                     default -> "-ERR unknown command\r\n";
                                 };
