@@ -101,6 +101,12 @@ public class Main {
                                         }
                                         yield clientLists.get(uniqueClientId).lLen(tokens[1]);
                                     }
+                                    case "LPOP" -> {
+                                        if (!clientLists.containsKey(uniqueClientId)) {
+                                            yield "$-1\r\n";
+                                        }
+                                        yield clientLists.get(uniqueClientId).lPop(tokens[1]);
+                                    }
                                     default -> "-ERR unknown command\r\n";
                                 };
                             } else {
