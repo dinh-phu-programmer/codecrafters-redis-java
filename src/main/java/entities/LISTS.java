@@ -74,6 +74,8 @@ public record LISTS(String id, Map<String, List<String>> data) {
             String removeData = arrayVal.removeFirst();
             builder.append("$")
                     .append(removeData.length())
+                    .append("\r\n")
+                    .append(removeData)
                     .append("\r\n");
             count++;
         }
