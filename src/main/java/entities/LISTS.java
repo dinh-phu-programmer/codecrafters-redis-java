@@ -48,7 +48,7 @@ public record LISTS(String id, Map<String, List<String>> data) {
 
         }else{
             if (stop > arrayVal.size()) stop = arrayVal.size();
-            stop++;
+            else stop++;
             builder.append("*").append(stop - start).append("\r\n");
         }
 
