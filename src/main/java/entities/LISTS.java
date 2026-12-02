@@ -39,14 +39,21 @@ public record LISTS(String id, Map<String, List<String>> data) {
             if (Math.abs(start) > arrayVal.size()) start = 0;
             else start = arrayVal.size() + start;
         }
+        int returnElmCount;
         if (stop < 0) {
             if (Math.abs(stop) > arrayVal.size()) return "*0\r\n";
-            else stop = arrayVal.size() + stop + 1;
+            else{
+                stop = arrayVal.size() + stop + 1;
+                builder.append("*").append(stop - start - 1).append("\r\n");
+            }
+
+        }else{
+            builder.append("*").append(stop - start + 1).append("\r\n");
         }
 
         if (start >= stop) return "*0\r\n";
         if (stop > arrayVal.size()) stop = arrayVal.size();
-        builder.append("*").append(stop - start).append("\r\n");
+        stop++;
         while (start < stop) {
             String val = arrayVal.get(start);
             builder.append("$")
