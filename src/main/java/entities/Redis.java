@@ -88,7 +88,7 @@ public class Redis {
 //                                        LISTS lists = getLISTS(uniqueClientId);
                                             redisLists.rPush(listKey,
                                                     Arrays.asList(tokens).subList(2, tokens.length));
-                                            threadCondition.signalAll();
+                                            threadCondition.signal();
 
                                         } finally {
                                             lock.unlock();
@@ -104,7 +104,7 @@ public class Redis {
 //                                        LISTS lists = getLISTS(uniqueClientId);
                                             redisLists.lPush(listKey,
                                                     Arrays.asList(tokens).subList(2, tokens.length));
-                                            threadCondition.signalAll();
+                                            threadCondition.signal();
 
                                         } finally {
                                             lock.unlock();
