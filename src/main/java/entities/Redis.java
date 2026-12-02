@@ -6,6 +6,7 @@ import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -15,12 +16,12 @@ import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 
 public class Redis {
-    private static final Map<String, Record> clientsRecord = new HashMap<>();
     //    private static final Map<String, LISTS> clientLists = new HashMap<>();
     private static final ExecutorService executor = Executors.newFixedThreadPool(10);
     //    private static final Map<String, LISTS>  listsMap = new HashMap<>();
     private static final LISTS redisLists = new LISTS("global", new HashMap<>());
     private static final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(5);
+    private static final Record stringStore = new Record("global", new ConcurrentHashMap<>(), scheduler);
     private final int PORT = 6379;
     private final Lock lock = new ReentrantLock();
     private final Condition threadCondition = lock.newCondition();
@@ -58,12 +59,7 @@ public class Redis {
                                     case "ECHO" -> "$" + tokens[1].length() + "\r\n" + tokens[1] + "\r\n";
                                     case "SET" -> {
                                         if (tokens.length < 3) yield "-ERR unknown command\r\n";
-                                        Record record;
-                                        if (clientsRecord.containsKey(uniqueClientId)) {
-                                            record = clientsRecord.get(uniqueClientId);
-                                        } else {
-                                            record = new Record(uniqueClientId, new HashMap<>(), scheduler);
-                                        }
+                                        Record record = stringStore;
                                         if (tokens.length == 5) {
                                             long expiredTime = Long.parseLong(tokens[4]);
                                             record.set(tokens[1], tokens[2], tokens[3], expiredTime);
@@ -72,14 +68,11 @@ public class Redis {
                                         } else {
                                             yield "-ERR unknown command\r\n";
                                         }
-                                        clientsRecord.put(uniqueClientId, record);
                                         yield "+OK\r\n";
                                     }
                                     case "GET" -> {
                                         if (tokens.length < 2 || tokens[1] == null) yield "-ERR unknown command\r\n";
-                                        if (!clientsRecord.containsKey(uniqueClientId)) yield "$-1\r\n";
-                                        Record record = clientsRecord.get(uniqueClientId);
-                                        yield record.get(tokens[1]);
+                                        yield stringStore.get(tokens[1]);
                                     }
                                     case "RPUSH" -> {
                                         if (tokens.length < 3) yield "-ERR invalid command\r\n";
