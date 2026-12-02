@@ -156,11 +156,13 @@ public class Redis {
                                                     double fraction= waitingTime - (int) waitingTime;
                                                     waitingTimeInMls= ((int)waitingTime) * 1000 + (int)(fraction*1000);
                                                     System.out.println("waiting time: "+ waitingTimeInMls);
-                                                    threadCondition.await(waitingTimeInMls,TimeUnit.MILLISECONDS);
+                                                    boolean isAwake = threadCondition.await(waitingTimeInMls,TimeUnit.MILLISECONDS);
+                                                    if (!isAwake){
+                                                        yield "*-1\r\n";
+                                                    }
                                                 }else{
                                                     threadCondition.await();
                                                 }
-                                                yield "*-1\r\n";
                                             }
                                             val = list.removeFirst();
                                         } finally {
