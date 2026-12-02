@@ -9,6 +9,7 @@ import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -146,7 +147,20 @@ public class Redis {
                                         try {
                                             List<String> list;
                                             while ((list = redisLists.data().get(tokens[1])) == null || list.isEmpty()) {
-                                                threadCondition.await();
+                                                double waitingTime = 0.0d;
+                                                if (tokens.length == 3){
+                                                    waitingTime= Float.parseFloat(tokens[2]);
+                                                }
+                                                if (waitingTime != 0){
+                                                    long waitingTimeInMls = 0;
+                                                    double fraction= waitingTime - (int) waitingTime;
+                                                    waitingTimeInMls= ((int)waitingTime) * 1000 + (int)(fraction*1000);
+                                                    System.out.println("waiting time: "+ waitingTimeInMls);
+                                                    threadCondition.await(waitingTimeInMls,TimeUnit.MILLISECONDS);
+                                                }else{
+                                                    threadCondition.await();
+                                                }
+                                                yield "*-1\r\n";
                                             }
                                             val = list.removeFirst();
                                         } finally {
