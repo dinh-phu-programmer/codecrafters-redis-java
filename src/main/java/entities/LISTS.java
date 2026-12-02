@@ -46,7 +46,7 @@ public record LISTS(String id, Map<String, List<String>> data) {
 
         if (start >= stop) return "*0\r\n";
         if (stop > arrayVal.size()) stop = arrayVal.size();
-        builder.append("*").append(stop - start + 1).append("\r\n");
+        builder.append("*").append(stop - start).append("\r\n");
         while (start < stop) {
             String val = arrayVal.get(start);
             builder.append("$")
