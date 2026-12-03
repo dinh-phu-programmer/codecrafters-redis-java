@@ -1,10 +1,13 @@
 package entities;
 
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -17,7 +20,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 public class Redis {
     //    private static final Map<String, LISTS> clientLists = new HashMap<>();
-    private static final ExecutorService executor = Executors.newFixedThreadPool(10);
+    private static final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     //    private static final Map<String, LISTS>  listsMap = new HashMap<>();
     private static final LISTS redisLists = new LISTS("global", new ConcurrentHashMap<>());
     private static final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(5);
@@ -31,33 +34,29 @@ public class Redis {
         System.out.println("Logs from your program will appear here!");
 
         ServerSocket serverSocket = null;
-        Socket clientSocket = null;
         try {
             serverSocket = new ServerSocket(PORT);
             serverSocket.setReuseAddress(true);
 
             while (true) {
-                clientSocket = serverSocket.accept();
-                final InputStream clientInputStr = clientSocket.getInputStream();
-                final OutputStream clientOutputStr = clientSocket.getOutputStream();
+                final Socket client = serverSocket.accept();
+                final InputStream clientInputStr = new BufferedInputStream(client.getInputStream());
+                final OutputStream clientOutputStr = client.getOutputStream();
                 final String uniqueClientId = UUID.randomUUID().toString();
 
                 executor.submit(() -> {
 
-                    byte[] buffer = new byte[1024];
-                    int bytesRead;
-                    try {
-                        String clientInput = null;
-                        while ((bytesRead = clientInputStr.read(buffer)) != -1) {
-                            clientInput = new String(buffer, 0, bytesRead);
-                            String[] tokens = parseRESP(clientInput);
+                    // Each client socket is closed when its task ends (client disconnect or error).
+                    try (client) {
+                        String[] tokens;
+                        while ((tokens = readCommand(clientInputStr)) != null) {
                             String responseMessages = null;
                             try {
                             if (tokens != null && tokens.length > 0) {
                                 String command = tokens[0].toUpperCase();
                                 responseMessages = switch (command) {
                                     case "PING" -> "+PONG\r\n";
-                                    case "ECHO" -> "$" + tokens[1].length() + "\r\n" + tokens[1] + "\r\n";
+                                    case "ECHO" -> "$" + utf8Length(tokens[1]) + "\r\n" + tokens[1] + "\r\n";
                                     case "SET" -> {
                                         if (tokens.length < 3) yield "-ERR unknown command\r\n";
                                         Record record = stringStore;
@@ -175,7 +174,7 @@ public class Redis {
                             } catch (NumberFormatException | IndexOutOfBoundsException | NoSuchElementException e) {
                                 responseMessages = "-ERR invalid arguments\r\n";
                             }
-                            clientOutputStr.write(responseMessages.getBytes());
+                            clientOutputStr.write(responseMessages.getBytes(StandardCharsets.UTF_8));
 
                         }
                     } catch (Exception e) {
@@ -189,8 +188,8 @@ public class Redis {
             System.out.println("IOException: " + e.getMessage());
         } finally {
             try {
-                if (clientSocket != null) {
-                    clientSocket.close();
+                if (serverSocket != null) {
+                    serverSocket.close();
                 }
             } catch (IOException e) {
                 System.out.println("IOException: " + e.getMessage());
@@ -225,29 +224,62 @@ public class Redis {
         return builder.append("*2")
                 .append("\r\n")
                 .append("$")
-                .append(tokens.length())
+                .append(utf8Length(tokens))
                 .append("\r\n")
                 .append(tokens).append("\r\n")
-                .append("$").append(val.length()).append("\r\n")
+                .append("$").append(utf8Length(val)).append("\r\n")
                 .append(val).append("\r\n").toString();
     }
 
-    private String[] parseRESP(String input) {
-        if (input.startsWith("*")) {
-            String[] lines = input.split("\r\n");
-            int numElements = Integer.parseInt(lines[0].substring(1));
+    /** RESP bulk-string lengths are counted in bytes, not Java chars. */
+    private static int utf8Length(String value) {
+        return value.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    /**
+     * Reads exactly one command from the stream, however the bytes were split across read() calls
+     * (partial, large or pipelined commands). Returns null when the client closed the connection.
+     */
+    private String[] readCommand(InputStream in) throws IOException {
+        String line = readLine(in);
+        while (line != null && line.isEmpty()) {
+            line = readLine(in); // skip blank lines
+        }
+        if (line == null) return null;
+
+        if (line.startsWith("*")) {
+            int numElements = Integer.parseInt(line.substring(1));
             String[] tokens = new String[numElements];
             for (int i = 0; i < numElements; i++) {
-                tokens[i] = lines[i * 2 + 2].replace("\n", "");
+                String header = readLine(in);
+                if (header == null || !header.startsWith("$")) {
+                    throw new IOException("Protocol error: expected bulk string");
+                }
+                int length = Integer.parseInt(header.substring(1));
+                byte[] data = in.readNBytes(length);
+                if (data.length < length || in.read() != '\r' || in.read() != '\n') {
+                    throw new IOException("Protocol error: truncated bulk string");
+                }
+                tokens[i] = new String(data, StandardCharsets.UTF_8);
             }
-            return tokens;
-        } else {
-            String[] tokens = input.split(" ");
-            for (int i = 0; i < tokens.length; i++) {
-                tokens[i] = tokens[i].trim();
-            }
-
             return tokens;
         }
+        // inline command, e.g. "PING"
+        return line.trim().split("\\s+");
+    }
+
+    /** Reads up to the next \n and strips the trailing \r\n. Returns null at end of stream. */
+    private String readLine(InputStream in) throws IOException {
+        ByteArrayOutputStream line = new ByteArrayOutputStream();
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\n') {
+                byte[] bytes = line.toByteArray();
+                int end = bytes.length > 0 && bytes[bytes.length - 1] == '\r' ? bytes.length - 1 : bytes.length;
+                return new String(bytes, 0, end, StandardCharsets.UTF_8);
+            }
+            line.write(b);
+        }
+        return line.size() == 0 ? null : line.toString(StandardCharsets.UTF_8);
     }
 }

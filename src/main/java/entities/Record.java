@@ -9,7 +9,7 @@ public record Record(String id, Map<String, String> data, ScheduledExecutorServi
     public String get(String key) {
         if (data.containsKey(key)) {
             String value = data.get(key);
-            return "$" + value.length() + "\r\n" + value + "\r\n";
+            return "$" + value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length + "\r\n" + value + "\r\n";
         }
         return "$-1\r\n";
     }

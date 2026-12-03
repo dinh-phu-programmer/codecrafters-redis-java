@@ -54,7 +54,7 @@ public record LISTS(String id, Map<String, List<String>> data) {
         while (start < stop) {
             String val = arrayVal.get(start);
             builder.append("$")
-                    .append(val.length())
+                    .append(val.getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
                     .append("\r\n")
                     .append(val)
                     .append("\r\n");
@@ -77,7 +77,7 @@ public record LISTS(String id, Map<String, List<String>> data) {
         List<String> arrayVal = data.get(listKey);
         if (removeLength == 0) {
             String removeData = arrayVal.removeFirst();
-            return "$" + removeData.length() + "\r\n" + removeData + "\r\n";
+            return "$" + removeData.getBytes(java.nio.charset.StandardCharsets.UTF_8).length + "\r\n" + removeData + "\r\n";
         }
         StringBuilder builder = new StringBuilder();
         builder.append("*")
@@ -87,7 +87,7 @@ public record LISTS(String id, Map<String, List<String>> data) {
         while(count< removeLength){
             String removeData = arrayVal.removeFirst();
             builder.append("$")
-                    .append(removeData.length())
+                    .append(removeData.getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
                     .append("\r\n")
                     .append(removeData)
                     .append("\r\n");
