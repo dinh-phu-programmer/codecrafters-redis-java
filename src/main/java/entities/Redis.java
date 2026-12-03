@@ -19,7 +19,7 @@ public class Redis {
     //    private static final Map<String, LISTS> clientLists = new HashMap<>();
     private static final ExecutorService executor = Executors.newFixedThreadPool(10);
     //    private static final Map<String, LISTS>  listsMap = new HashMap<>();
-    private static final LISTS redisLists = new LISTS("global", new HashMap<>());
+    private static final LISTS redisLists = new LISTS("global", new ConcurrentHashMap<>());
     private static final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(5);
     private static final Record stringStore = new Record("global", new ConcurrentHashMap<>(), scheduler);
     private final int PORT = 6379;
@@ -82,7 +82,7 @@ public class Redis {
 //                                        LISTS lists = getLISTS(uniqueClientId);
                                             redisLists.rPush(listKey,
                                                     Arrays.asList(tokens).subList(2, tokens.length));
-                                            threadCondition.signal();
+                                            threadCondition.signalAll();
 
                                         } finally {
                                             lock.unlock();
@@ -98,7 +98,7 @@ public class Redis {
 //                                        LISTS lists = getLISTS(uniqueClientId);
                                             redisLists.lPush(listKey,
                                                     Arrays.asList(tokens).subList(2, tokens.length));
-                                            threadCondition.signal();
+                                            threadCondition.signalAll();
 
                                         } finally {
                                             lock.unlock();
@@ -115,24 +115,35 @@ public class Redis {
                                         }
                                         int start = Integer.parseInt(tokens[2]);
                                         int stop = Integer.parseInt(tokens[3]);
-                                        yield redisLists.lRange(listKey, start, stop);
+                                        lock.lock();
+                                        try {
+                                            yield redisLists.lRange(listKey, start, stop);
+                                        } finally {
+                                            lock.unlock();
+                                        }
                                     }
                                     case "LLEN" -> {
                                         if (!redisLists.containsKey(tokens[1])) {
                                             yield ":0\r\n";
                                         }
-                                        yield redisLists.lLen(tokens[1]);
+                                        lock.lock();
+                                        try {
+                                            yield redisLists.lLen(tokens[1]);
+                                        } finally {
+                                            lock.unlock();
+                                        }
                                     }
                                     case "LPOP" -> {
                                         if (!redisLists.containsKey(tokens[1])) {
                                             yield "$-1\r\n";
                                         }
-                                        if (tokens.length == 3) {
-                                            int removeLength = Integer.parseInt(tokens[2]);
-
+                                        int removeLength = tokens.length == 3 ? Integer.parseInt(tokens[2]) : 0;
+                                        lock.lock();
+                                        try {
                                             yield redisLists.lPop(tokens[1], removeLength);
+                                        } finally {
+                                            lock.unlock();
                                         }
-                                        yield redisLists.lPop(tokens[1]);
                                     }
                                     case "BLPOP" -> {
                                         String val;

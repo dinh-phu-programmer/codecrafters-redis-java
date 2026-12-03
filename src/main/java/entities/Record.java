@@ -19,7 +19,7 @@ public record Record(String id, Map<String, String> data, ScheduledExecutorServi
     }
 
     public void set(String key, String value, String expiredKey, long expiredTime) {
-        this.data.putIfAbsent(key, value);
+        this.data.put(key, value);
         if (expiredKey != null) {
             TimeUnit timeExpired = switch (expiredKey.toUpperCase()) {
                 case "EX" -> TimeUnit.SECONDS;
@@ -28,7 +28,7 @@ public record Record(String id, Map<String, String> data, ScheduledExecutorServi
             };
             if (timeExpired != null) {
                 scheduler.schedule(() -> {
-                    data.remove(key);
+                    data.remove(key, value);
                 }, expiredTime, timeExpired);
             }
 

@@ -14,9 +14,7 @@ public record LISTS(String id, Map<String, List<String>> data) {
 //        this(id, data, new ReentrantLock(), )
 //    }
     public void rPush(String listKey, List<String> vals) {
-        List<String> arrays = data.getOrDefault(listKey, new ArrayList<>());
-        arrays.addAll(vals);
-        data.put(listKey, arrays);
+        data.computeIfAbsent(listKey, k -> new ArrayList<>()).addAll(vals);
     }
 
     public boolean containsKey(String listKey){
@@ -24,11 +22,10 @@ public record LISTS(String id, Map<String, List<String>> data) {
     }
 
     public void lPush(String listKey, List<String> vals) {
-        List<String> arrays = data.getOrDefault(listKey, new ArrayList<>());
+        List<String> arrays = data.computeIfAbsent(listKey, k -> new ArrayList<>());
         for (String val : vals) {
             arrays.addFirst(val);
         }
-        data.put(listKey, arrays);
     }
 
     public String lRange(String listKey, int start, int stop) {
