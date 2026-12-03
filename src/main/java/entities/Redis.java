@@ -52,6 +52,7 @@ public class Redis {
                             clientInput = new String(buffer, 0, bytesRead);
                             String[] tokens = parseRESP(clientInput);
                             String responseMessages = null;
+                            try {
                             if (tokens != null && tokens.length > 0) {
                                 String command = tokens[0].toUpperCase();
                                 responseMessages = switch (command) {
@@ -149,22 +150,14 @@ public class Redis {
                                         String val;
                                         lock.lock();
                                         try {
+                                            double waitingTime = tokens.length == 3 ? Double.parseDouble(tokens[2]) : 0.0d;
+                                            long nanos = (long) (waitingTime * 1_000_000_000L);
                                             List<String> list;
                                             while ((list = redisLists.data().get(tokens[1])) == null || list.isEmpty()) {
-                                                double waitingTime = 0.0d;
-                                                if (tokens.length == 3){
-                                                    waitingTime= Float.parseFloat(tokens[2]);
-                                                }
-                                                if (waitingTime != 0){
-                                                    long waitingTimeInMls = 0;
-                                                    double fraction= waitingTime - (int) waitingTime;
-                                                    waitingTimeInMls= ((int)waitingTime) * 1000 + (int)(fraction*1000);
-                                                    System.out.println("waiting time: "+ waitingTimeInMls);
-                                                    boolean isAwake = threadCondition.await(waitingTimeInMls,TimeUnit.MILLISECONDS);
-                                                    if (!isAwake){
-                                                        yield "*-1\r\n";
-                                                    }
-                                                }else{
+                                                if (nanos > 0) {
+                                                    nanos = threadCondition.awaitNanos(nanos);
+                                                    if (nanos <= 0) yield "*-1\r\n";
+                                                } else {
                                                     threadCondition.await();
                                                 }
                                             }
@@ -178,6 +171,9 @@ public class Redis {
                                 };
                             } else {
                                 responseMessages = "-ERR unknown command\r\n";
+                            }
+                            } catch (NumberFormatException | IndexOutOfBoundsException | NoSuchElementException e) {
+                                responseMessages = "-ERR invalid arguments\r\n";
                             }
                             clientOutputStr.write(responseMessages.getBytes());
 
