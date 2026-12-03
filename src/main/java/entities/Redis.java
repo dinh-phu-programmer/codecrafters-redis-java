@@ -1,19 +1,17 @@
 package entities;
 
-import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
+import java.io.*;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.Arrays;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -52,125 +50,25 @@ public class Redis {
                         while ((tokens = readCommand(clientInputStr)) != null) {
                             String responseMessages = null;
                             try {
-                            if (tokens != null && tokens.length > 0) {
-                                String command = tokens[0].toUpperCase();
-                                responseMessages = switch (command) {
-                                    case "PING" -> "+PONG\r\n";
-                                    case "ECHO" -> "$" + utf8Length(tokens[1]) + "\r\n" + tokens[1] + "\r\n";
-                                    case "SET" -> {
-                                        if (tokens.length < 3) yield "-ERR unknown command\r\n";
-                                        Record record = stringStore;
-                                        if (tokens.length == 5) {
-                                            long expiredTime = Long.parseLong(tokens[4]);
-                                            record.set(tokens[1], tokens[2], tokens[3], expiredTime);
-                                        } else if (tokens.length == 3) {
-                                            record.set(tokens[1], tokens[2]);
-                                        } else {
-                                            yield "-ERR unknown command\r\n";
-                                        }
-                                        yield "+OK\r\n";
-                                    }
-                                    case "GET" -> {
-                                        if (tokens.length < 2 || tokens[1] == null) yield "-ERR unknown command\r\n";
-                                        yield stringStore.get(tokens[1]);
-                                    }
-                                    case "RPUSH" -> {
-                                        if (tokens.length < 3) yield "-ERR invalid command\r\n";
-                                        String listKey = tokens[1];
-                                        lock.lock();
-                                        try {
-//                                        LISTS lists = getLISTS(uniqueClientId);
-                                            redisLists.rPush(listKey,
-                                                    Arrays.asList(tokens).subList(2, tokens.length));
-                                            threadCondition.signalAll();
-
-                                        } finally {
-                                            lock.unlock();
-                                        }
-
-                                        yield ":" + redisLists.data().get(listKey).size() + "\r\n";
-                                    }
-                                    case "LPUSH" -> {
-                                        if (tokens.length < 3) yield "-ERR invalid command\r\n";
-                                        String listKey = tokens[1];
-                                        lock.lock();
-                                        try {
-//                                        LISTS lists = getLISTS(uniqueClientId);
-                                            redisLists.lPush(listKey,
-                                                    Arrays.asList(tokens).subList(2, tokens.length));
-                                            threadCondition.signalAll();
-
-                                        } finally {
-                                            lock.unlock();
-                                        }
-//                                        LISTS redisLists = getLISTS(uniqueClientId);
-
-                                        yield ":" + redisLists.data().get(listKey).size() + "\r\n";
-                                    }
-                                    case "LRANGE" -> {
-                                        if (tokens.length < 4) yield "-ERR invalid command\r\n";
-                                        String listKey = tokens[1];
-                                        if (!redisLists.containsKey(listKey)) {
-                                            yield "*0\r\n";
-                                        }
-                                        int start = Integer.parseInt(tokens[2]);
-                                        int stop = Integer.parseInt(tokens[3]);
-                                        lock.lock();
-                                        try {
-                                            yield redisLists.lRange(listKey, start, stop);
-                                        } finally {
-                                            lock.unlock();
-                                        }
-                                    }
-                                    case "LLEN" -> {
-                                        if (!redisLists.containsKey(tokens[1])) {
-                                            yield ":0\r\n";
-                                        }
-                                        lock.lock();
-                                        try {
-                                            yield redisLists.lLen(tokens[1]);
-                                        } finally {
-                                            lock.unlock();
-                                        }
-                                    }
-                                    case "LPOP" -> {
-                                        if (!redisLists.containsKey(tokens[1])) {
-                                            yield "$-1\r\n";
-                                        }
-                                        int removeLength = tokens.length == 3 ? Integer.parseInt(tokens[2]) : 0;
-                                        lock.lock();
-                                        try {
-                                            yield redisLists.lPop(tokens[1], removeLength);
-                                        } finally {
-                                            lock.unlock();
-                                        }
-                                    }
-                                    case "BLPOP" -> {
-                                        String val;
-                                        lock.lock();
-                                        try {
-                                            double waitingTime = tokens.length == 3 ? Double.parseDouble(tokens[2]) : 0.0d;
-                                            long nanos = (long) (waitingTime * 1_000_000_000L);
-                                            List<String> list;
-                                            while ((list = redisLists.data().get(tokens[1])) == null || list.isEmpty()) {
-                                                if (nanos > 0) {
-                                                    nanos = threadCondition.awaitNanos(nanos);
-                                                    if (nanos <= 0) yield "*-1\r\n";
-                                                } else {
-                                                    threadCondition.await();
-                                                }
-                                            }
-                                            val = list.removeFirst();
-                                        } finally {
-                                            lock.unlock();
-                                        }
-                                        yield generateBLPopResult(tokens[1], val);
-                                    }
-                                    default -> "-ERR unknown command\r\n";
-                                };
-                            } else {
-                                responseMessages = "-ERR unknown command\r\n";
-                            }
+                                if (tokens != null && tokens.length > 0) {
+                                    String command = tokens[0].toUpperCase();
+                                    responseMessages = switch (command) {
+                                        case "PING" -> "+PONG\r\n";
+                                        case "ECHO" -> "$" + utf8Length(tokens[1]) + "\r\n" + tokens[1] + "\r\n";
+                                        case "SET" -> set(tokens);
+                                        case "GET" -> get(tokens);
+                                        case "RPUSH" -> rpush(tokens);
+                                        case "LPUSH" -> lpush(tokens);
+                                        case "LRANGE" -> lrange(tokens);
+                                        case "LLEN" -> llen(tokens);
+                                        case "LPOP" -> lpop(tokens);
+                                        case "BLPOP" -> blpop(tokens);
+                                        case "TYPE" -> type(tokens);
+                                        default -> "-ERR unknown command\r\n";
+                                    };
+                                } else {
+                                    responseMessages = "-ERR unknown command\r\n";
+                                }
                             } catch (NumberFormatException | IndexOutOfBoundsException | NoSuchElementException e) {
                                 responseMessages = "-ERR invalid arguments\r\n";
                             }
@@ -197,29 +95,130 @@ public class Redis {
         }
     }
 
-//    private LISTS getLISTS(String uniqueClientId) {
-//        LISTS lists;
-//        if (!clientLists.containsKey(uniqueClientId)) {
-//            lists = new LISTS(uniqueClientId, new HashMap<>());
-//            clientLists.put(uniqueClientId, lists);
-//        } else {
-//            lists = clientLists.get(uniqueClientId);
-//        }
-//        return lists;
-//    }
+    private String type(String[] tokens) {
+        if (tokens.length < 2) return "-ERR invalid command\r\n";
+        String key = tokens[1];
+        if (stringStore.data().containsKey(key)){
+            return "+string\r\n";
+        }
+        return "+none\r\n";
+    }
 
-//    private LISTS getLISTS(String listKey) {
-//        LISTS lists;
-//        if (!listsMap.containsKey(listKey)) {
-//            lists = new LISTS(listKey, new HashMap<>());
-//            listsMap.put(listKey, lists);
-//        } else {
-//            lists = listsMap.get(listKey);
-//        }
-//        return lists;
-//    }
+    private String blpop(String[] tokens) throws InterruptedException {
+        String val;
+        lock.lock();
+        try {
+            double waitingTime = tokens.length == 3 ? Double.parseDouble(tokens[2]) : 0.0d;
+            long nanos = (long) (waitingTime * 1_000_000_000L);
+            List<String> list;
+            while ((list = redisLists.data().get(tokens[1])) == null || list.isEmpty()) {
+                if (nanos > 0) {
+                    nanos = threadCondition.awaitNanos(nanos);
+                    if (nanos <= 0) return "*-1\r\n";
+                } else {
+                    threadCondition.await();
+                }
+            }
+            val = list.removeFirst();
+        } finally {
+            lock.unlock();
+        }
+        return generateBLPopResult(tokens[1], val);
+    }
 
-    private String generateBLPopResult(String tokens,String val){
+    private String lpop(String[] tokens) {
+        if (!redisLists.containsKey(tokens[1])) {
+            return "$-1\r\n";
+        }
+        int removeLength = tokens.length == 3 ? Integer.parseInt(tokens[2]) : 0;
+        lock.lock();
+        try {
+            return redisLists.lPop(tokens[1], removeLength);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private String llen(String[] tokens) {
+        if (!redisLists.containsKey(tokens[1])) {
+            return ":0\r\n";
+        }
+        lock.lock();
+        try {
+            return redisLists.lLen(tokens[1]);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private String lrange(String[] tokens) {
+        if (tokens.length < 4) return "-ERR invalid command\r\n";
+        String listKey = tokens[1];
+        if (!redisLists.containsKey(listKey)) {
+            return "*0\r\n";
+        }
+        int start = Integer.parseInt(tokens[2]);
+        int stop = Integer.parseInt(tokens[3]);
+        lock.lock();
+        try {
+            return redisLists.lRange(listKey, start, stop);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private String lpush(String[] tokens) {
+        if (tokens.length < 3) return "-ERR invalid command\r\n";
+        String listKey = tokens[1];
+        lock.lock();
+        try {
+            redisLists.lPush(listKey,
+                    Arrays.asList(tokens).subList(2, tokens.length));
+            threadCondition.signalAll();
+
+        } finally {
+            lock.unlock();
+        }
+
+        return ":" + redisLists.data().get(listKey).size() + "\r\n";
+    }
+
+    private String rpush(String[] tokens) {
+        if (tokens.length < 3) return "-ERR invalid command\r\n";
+        String listKey = tokens[1];
+        lock.lock();
+        try {
+            redisLists.rPush(listKey,
+                    Arrays.asList(tokens).subList(2, tokens.length));
+            threadCondition.signalAll();
+
+        } finally {
+            lock.unlock();
+        }
+
+        return ":" + redisLists.data().get(listKey).size() + "\r\n";
+    }
+
+    private static String get(String[] tokens) {
+        if (tokens.length < 2 || tokens[1] == null) return "-ERR unknown command\r\n";
+        return stringStore.get(tokens[1]);
+    }
+
+    private static String set(String[] tokens) {
+        if (tokens.length < 3) return "-ERR unknown command\r\n";
+        Record record = stringStore;
+        if (tokens.length == 5) {
+            long expiredTime = Long.parseLong(tokens[4]);
+            record.set(tokens[1], tokens[2], tokens[3], expiredTime);
+        } else if (tokens.length == 3) {
+            record.set(tokens[1], tokens[2]);
+        } else {
+            return "-ERR unknown command\r\n";
+        }
+        return "+OK\r\n";
+    }
+
+    private String generateBLPopResult(String tokens, String val) {
         StringBuilder builder = new StringBuilder();
         return builder.append("*2")
                 .append("\r\n")
@@ -231,7 +230,9 @@ public class Redis {
                 .append(val).append("\r\n").toString();
     }
 
-    /** RESP bulk-string lengths are counted in bytes, not Java chars. */
+    /**
+     * RESP bulk-string lengths are counted in bytes, not Java chars.
+     */
     private static int utf8Length(String value) {
         return value.getBytes(StandardCharsets.UTF_8).length;
     }
@@ -268,7 +269,9 @@ public class Redis {
         return line.trim().split("\\s+");
     }
 
-    /** Reads up to the next \n and strips the trailing \r\n. Returns null at end of stream. */
+    /**
+     * Reads up to the next \n and strips the trailing \r\n. Returns null at end of stream.
+     */
     private String readLine(InputStream in) throws IOException {
         ByteArrayOutputStream line = new ByteArrayOutputStream();
         int b;
