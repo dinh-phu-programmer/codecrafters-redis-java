@@ -12,7 +12,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.stream.Stream;
+import java.util.regex.Pattern;
 
 public class Redis {
     //    private static final Map<String, LISTS> clientLists = new HashMap<>();
@@ -24,7 +24,7 @@ public class Redis {
     private final int PORT = 6379;
     private final Lock lock = new ReentrantLock();
     private final Condition threadCondition = lock.newCondition();
-    private final Map<String, Map<String, Object>> STREAMS = new HashMap<>();
+    private final Map<String,List<Map<String, String>> > STREAMS = new HashMap<>();
 
     public void operation() {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -100,23 +100,77 @@ public class Redis {
             if (tokens.length < 5
 
             ) return "-ERR invalid command\r\n";
+
             String id = tokens[1];
             String idVal= tokens[2];
-            Map<String, Object> streamData = STREAMS.getOrDefault(id, new LinkedHashMap<>());
+            if (!checkValidId(idVal)){
+                return "-ERR invalid id\r\n";
+            }
+            // validate idVal
+            List<Map<String,String>> streams = STREAMS.getOrDefault(id, new ArrayList<>());
+            Map<String, String> record = new HashMap<>();
+            record.put("id", idVal);
+            String lastIdVal = null;
+            if (!streams.isEmpty()){
+                 lastIdVal =  streams.getLast().get("id");
+            }
+            if (lastIdVal != null ){
+                String errMess = checkValidId(idVal, lastIdVal);
+                if (errMess != null) return errMess;
+//                    return "-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n";
+            }
             int idx = 3;
             while (idx < tokens.length) {
                 String key = tokens[idx++];
                 String val = tokens[idx];
-                streamData.put(key, val);
+                record.put(key, val);
                 idx++;
             }
-
-            STREAMS.put(id, streamData);
+            streams.add(record);
+            STREAMS.put(id, streams);
             return "$"+idVal.length()+"\r\n"+idVal+"\r\n";
 
         } catch (Exception e) {
             return "-ERR " + e.getMessage() +"\r\n";
         }
+    }
+
+    private String checkValidId(String idVal, String lastIdVal) {
+        String currentFirstEntry = idVal.split("-")[0];
+        String currentSecondEntry = idVal.split("-")[1];
+
+        String lastFirstEntry = lastIdVal.split("-")[0];
+        String lastSecondEntry = lastIdVal.split("-")[1];
+        if (Integer.parseInt(currentSecondEntry) == 0){
+            if (Integer.parseInt(currentSecondEntry) <= 0) return "-ERR The ID specified in XADD must be greater than 0-0\r\n";
+        }
+        if (Long.compareUnsigned(Long.parseLong(currentFirstEntry),
+                Long.parseLong(lastFirstEntry)) < 0){
+            return "-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n";
+        } else if (Long.compareUnsigned(Long.parseLong(currentFirstEntry),
+                Long.parseLong(lastFirstEntry)) == 0) {
+            if (Integer.parseInt(currentSecondEntry) > Integer.parseInt(lastSecondEntry)) return null;
+            return "-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n";
+        }
+
+        return null;
+    }
+
+    private boolean checkValidId(String idVal) {
+        String[] tokens= idVal.split("-");
+        String firstToken = tokens[0];
+        String secondToken = tokens[1];
+        try{
+            Long.parseLong(firstToken);
+            Pattern pattern = Pattern.compile("^[a-zA-Z0-9*]+$");
+            if (!pattern.matcher(secondToken).matches()) {
+                throw new RuntimeException("In Valid Stream Id");
+            }
+            return true;
+        }catch (Exception e){
+            return false;
+        }
+
     }
 
     private String type(String[] tokens) {
