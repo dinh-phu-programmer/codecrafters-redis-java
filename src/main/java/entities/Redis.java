@@ -4,10 +4,7 @@ import java.io.*;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
-import java.util.List;
-import java.util.NoSuchElementException;
-import java.util.UUID;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -15,6 +12,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 
 public class Redis {
     //    private static final Map<String, LISTS> clientLists = new HashMap<>();
@@ -26,6 +24,7 @@ public class Redis {
     private final int PORT = 6379;
     private final Lock lock = new ReentrantLock();
     private final Condition threadCondition = lock.newCondition();
+    private final Map<String, Map<String, Object>> STREAMS = new HashMap<>();
 
     public void operation() {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -64,6 +63,7 @@ public class Redis {
                                         case "LPOP" -> lpop(tokens);
                                         case "BLPOP" -> blpop(tokens);
                                         case "TYPE" -> type(tokens);
+                                        case "XADD" -> xadd(tokens);
                                         default -> "-ERR unknown command\r\n";
                                     };
                                 } else {
@@ -95,11 +95,39 @@ public class Redis {
         }
     }
 
+    private String xadd(String[] tokens) {
+        try {
+            if (tokens.length < 5
+
+            ) return "-ERR invalid command\r\n";
+            String id = tokens[1];
+            String idVal= tokens[2];
+            Map<String, Object> streamData = STREAMS.getOrDefault(id, new LinkedHashMap<>());
+            int idx = 3;
+            while (idx < tokens.length) {
+                String key = tokens[idx++];
+                String val = tokens[idx];
+                streamData.put(key, val);
+                idx++;
+            }
+
+            STREAMS.put(id, streamData);
+            return "$"+idVal.length()+"\r\n"+idVal+"\r\n";
+
+        } catch (Exception e) {
+            return "-ERR " + e.getMessage() +"\r\n";
+        }
+    }
+
     private String type(String[] tokens) {
         if (tokens.length < 2) return "-ERR invalid command\r\n";
         String key = tokens[1];
-        if (stringStore.data().containsKey(key)){
+        if (stringStore.data().containsKey(key)) {
             return "+string\r\n";
+        }
+
+        if (STREAMS.containsKey(key)){
+            return "+stream\r\n";
         }
         return "+none\r\n";
     }
