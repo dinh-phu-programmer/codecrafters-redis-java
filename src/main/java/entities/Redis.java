@@ -24,7 +24,7 @@ public class Redis {
     private final int PORT = 6379;
     private final Lock lock = new ReentrantLock();
     private final Condition threadCondition = lock.newCondition();
-    private final Map<String,List<Map<String, String>> > STREAMS = new HashMap<>();
+    private final Map<String, List<Map<String, String>>> STREAMS = new HashMap<>();
 
     public void operation() {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -102,23 +102,60 @@ public class Redis {
             ) return "-ERR invalid command\r\n";
 
             String id = tokens[1];
-            String idVal= tokens[2];
-            if (!checkValidId(idVal)){
+            String idVal = tokens[2];
+            if (!checkValidId(idVal)) {
                 return "-ERR invalid id\r\n";
             }
             // validate idVal
-            List<Map<String,String>> streams = STREAMS.getOrDefault(id, new ArrayList<>());
+            List<Map<String, String>> streams = STREAMS.getOrDefault(id, new ArrayList<>());
             Map<String, String> record = new HashMap<>();
-            record.put("id", idVal);
             String lastIdVal = null;
-            if (!streams.isEmpty()){
-                 lastIdVal =  streams.getLast().get("id");
+            if (!streams.isEmpty()) {
+                lastIdVal = streams.getLast().get("id");
             }
-            if (lastIdVal != null ){
+            if (lastIdVal != null) {
                 String errMess = checkValidId(idVal, lastIdVal);
                 if (errMess != null) return errMess;
-//                    return "-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n";
             }
+
+            String secondCurrentEntry = idVal.split("-")[1];
+            String firstCurrentEntry = idVal.split("-")[0];
+
+            if (secondCurrentEntry.equalsIgnoreCase("*")) {
+                if (lastIdVal != null) {
+                    int firstLastEntry = Integer.parseInt(lastIdVal.split("-")[0]);
+                    int secondLastEntry = Integer.parseInt(lastIdVal.split("-")[1]);
+
+                    String newFirstEntry;
+                    String newSecondEntry;
+
+                    if (firstCurrentEntry.equalsIgnoreCase(lastIdVal.split("-")[0]) ){
+                        if (secondLastEntry < 9){
+                            int newVal = Integer.parseInt((String.valueOf(firstLastEntry)  + String.valueOf(secondLastEntry)) )   + 1;
+                            if (newVal < 10) {
+                                newFirstEntry = String.valueOf(firstLastEntry) ;
+                                newSecondEntry= String.valueOf(newVal) ;
+                            } else {
+                                newFirstEntry = String.valueOf(newVal).substring(0, String.valueOf(newVal).length() - 1);
+                                newSecondEntry = String.valueOf(newVal).substring(String.valueOf(newVal).length() - 1);
+                            }
+                        }else{
+                            newFirstEntry= firstCurrentEntry;
+                            newSecondEntry= String.valueOf(secondLastEntry+1);
+                        }
+
+                    }else{
+                        newFirstEntry = firstCurrentEntry;
+                        newSecondEntry = "0";
+                    }
+                    idVal = newFirstEntry + "-" + newSecondEntry;
+                } else {
+                    idVal = firstCurrentEntry + "-" + (firstCurrentEntry.equalsIgnoreCase("0") ? "1" : "0");
+                }
+
+            }
+
+            record.put("id", idVal);
             int idx = 3;
             while (idx < tokens.length) {
                 String key = tokens[idx++];
@@ -128,10 +165,10 @@ public class Redis {
             }
             streams.add(record);
             STREAMS.put(id, streams);
-            return "$"+idVal.length()+"\r\n"+idVal+"\r\n";
+            return "$" + idVal.length() + "\r\n" + idVal + "\r\n";
 
         } catch (Exception e) {
-            return "-ERR " + e.getMessage() +"\r\n";
+            return "-ERR " + e.getMessage() + "\r\n";
         }
     }
 
@@ -141,14 +178,17 @@ public class Redis {
 
         String lastFirstEntry = lastIdVal.split("-")[0];
         String lastSecondEntry = lastIdVal.split("-")[1];
-        if (Integer.parseInt(currentSecondEntry) == 0){
-            if (Integer.parseInt(currentSecondEntry) <= 0) return "-ERR The ID specified in XADD must be greater than 0-0\r\n";
+        if (currentSecondEntry.equalsIgnoreCase("*")) return null;
+        if (Integer.parseInt(currentSecondEntry) == 0) {
+            if (Integer.parseInt(currentSecondEntry) <= 0)
+                return "-ERR The ID specified in XADD must be greater than 0-0\r\n";
         }
-        if (Long.compareUnsigned(Long.parseLong(currentFirstEntry),
-                Long.parseLong(lastFirstEntry)) < 0){
+        int compareEntry = Long.compareUnsigned(Long.parseLong(currentFirstEntry),
+                Long.parseLong(lastFirstEntry));
+        if (compareEntry < 0) {
             return "-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n";
-        } else if (Long.compareUnsigned(Long.parseLong(currentFirstEntry),
-                Long.parseLong(lastFirstEntry)) == 0) {
+        } else if (compareEntry == 0) {
+
             if (Integer.parseInt(currentSecondEntry) > Integer.parseInt(lastSecondEntry)) return null;
             return "-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n";
         }
@@ -157,17 +197,17 @@ public class Redis {
     }
 
     private boolean checkValidId(String idVal) {
-        String[] tokens= idVal.split("-");
+        String[] tokens = idVal.split("-");
         String firstToken = tokens[0];
         String secondToken = tokens[1];
-        try{
+        try {
             Long.parseLong(firstToken);
             Pattern pattern = Pattern.compile("^[a-zA-Z0-9*]+$");
             if (!pattern.matcher(secondToken).matches()) {
                 throw new RuntimeException("In Valid Stream Id");
             }
             return true;
-        }catch (Exception e){
+        } catch (Exception e) {
             return false;
         }
 
@@ -180,7 +220,7 @@ public class Redis {
             return "+string\r\n";
         }
 
-        if (STREAMS.containsKey(key)){
+        if (STREAMS.containsKey(key)) {
             return "+stream\r\n";
         }
         return "+none\r\n";
