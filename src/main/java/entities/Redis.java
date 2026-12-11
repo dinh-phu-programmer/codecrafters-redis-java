@@ -12,6 +12,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Collectors;
 
 public class Redis {
     //    private static final Map<String, LISTS> clientLists = new HashMap<>();
@@ -63,6 +64,7 @@ public class Redis {
                                         case "BLPOP" -> blpop(tokens);
                                         case "TYPE" -> type(tokens);
                                         case "XADD" -> xadd(tokens);
+                                        case "XRANGE" -> xrange(tokens);
                                         default -> "-ERR unknown command\r\n";
                                     };
                                 } else {
@@ -92,6 +94,59 @@ public class Redis {
                 System.out.println("IOException: " + e.getMessage());
             }
         }
+    }
+
+    private String xrange(String[] tokens) {
+        if (tokens.length < 4) return "-ERR invalid command";
+        String start= tokens[2];
+        String end = tokens[3];
+        String key = tokens[1];
+        long startMs = start.contains("-") ? parseLong(start.split("-")[0]) : parseLong(start);
+        long endMs = end.contains("-") ? parseLong(end.split("-")[0])  : parseLong(end);
+
+        long startSeq = start.contains("-") ? parseLong(start.split("-")[1]) : 0;
+        long endSeq = end.contains("-") ? parseLong(end.split("-")[1])  : Long.MAX_VALUE;
+
+       List<StreamEntry> entries = streams.getOrDefault(key,null);
+       if (entries== null || entries.isEmpty()) return "*-1\r\n";
+
+       List<StreamEntry> filteredEntries = entries.stream().filter(e -> {
+           StreamId elementId = e.id();
+           if (elementId.ms() < startMs || elementId.ms() > endMs) return false;
+           if (elementId.ms() == startMs && elementId.seq() < startSeq) return false;
+           if (elementId.ms() == endMs && elementId.seq() > endSeq) return false;
+           return true;
+       }).collect(Collectors.toCollection(ArrayList::new));
+
+       StringBuilder builder= new StringBuilder();
+       builder.append("*").append(filteredEntries.size()).append("\r\n");
+
+       for (StreamEntry entry : filteredEntries){
+           builder.append("*2\r\n");
+           builder.append("$")
+                   .append(String.valueOf(entry.id()).length())
+                   .append("\r\n")
+                   .append(entry.id())
+                   .append("\r\n");
+
+          Map<String,String> entryVal =  entry.fields();
+
+          builder.append("*").append(entryVal.size()*2).append("\r\n");
+          for (Map.Entry<String,String> detailVal: entryVal.entrySet()){
+              builder.append("$")
+                      .append(detailVal.getKey().length())
+                      .append("\r\n")
+                      .append(detailVal.getKey())
+                      .append("\r\n");
+              builder.append("$")
+                      .append(detailVal.getValue().length())
+                      .append("\r\n")
+                      .append(detailVal.getValue())
+                      .append("\r\n");
+           }
+       }
+
+        return builder.toString();
     }
 
     private static final String ERR_ZERO = "The ID specified in XADD must be greater than 0-0";
@@ -128,9 +183,7 @@ public class Redis {
         return "$" + utf8Length(id) + "\r\n" + id + "\r\n";
     }
 
-    /**
-     * Turns "*", "ms-*" or "ms-seq" into a concrete ID that is strictly greater than {@code last}.
-     */
+
     private static StreamId resolveId(String spec, StreamId last) {
         StreamId id;
         if (spec.equals("*")) {
