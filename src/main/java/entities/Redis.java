@@ -12,7 +12,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.regex.Pattern;
 
 public class Redis {
     //    private static final Map<String, LISTS> clientLists = new HashMap<>();
@@ -24,7 +23,7 @@ public class Redis {
     private final int PORT = 6379;
     private final Lock lock = new ReentrantLock();
     private final Condition threadCondition = lock.newCondition();
-    private final Map<String, List<Map<String, String>>> STREAMS = new HashMap<>();
+    private final Map<String, List<StreamEntry>> streams = new ConcurrentHashMap<>();
 
     public void operation() {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -95,122 +94,70 @@ public class Redis {
         }
     }
 
+    private static final String ERR_ZERO = "The ID specified in XADD must be greater than 0-0";
+    private static final String ERR_SMALL = "The ID specified in XADD is equal or smaller than the target stream top item";
+    private static final String ERR_ID = "Invalid stream ID specified as stream command argument";
+
     private String xadd(String[] tokens) {
+        // XADD key id field value [field value ...]
+        if (tokens.length < 5 || tokens.length % 2 == 0) {
+            return "-ERR wrong number of arguments for 'xadd' command\r\n";
+        }
+        String key = tokens[1];
+        String idSpec = tokens[2];
+
+        Map<String, String> fields = new LinkedHashMap<>();
+        for (int i = 3; i < tokens.length; i += 2) {
+            fields.put(tokens[i], tokens[i + 1]);
+        }
+
+        StreamId[] added = new StreamId[1];
         try {
-            if (tokens.length < 5
-
-            ) return "-ERR invalid command\r\n";
-
-            String id = tokens[1];
-            String idVal = tokens[2];
-            if (!checkValidId(idVal)) {
-                return "-ERR invalid id\r\n";
-            }
-            // validate idVal
-            List<Map<String, String>> streams = STREAMS.getOrDefault(id, new ArrayList<>());
-            Map<String, String> record = new HashMap<>();
-            String lastIdVal = null;
-            if (!streams.isEmpty()) {
-                lastIdVal = streams.getLast().get("id");
-            }
-            if (lastIdVal != null) {
-                String errMess = checkValidId(idVal, lastIdVal);
-                if (errMess != null) return errMess;
-            }
-
-            String secondCurrentEntry = idVal.split("-")[1];
-            String firstCurrentEntry = idVal.split("-")[0];
-
-            if (secondCurrentEntry.equalsIgnoreCase("*")) {
-                if (lastIdVal != null) {
-                    int firstLastEntry = Integer.parseInt(lastIdVal.split("-")[0]);
-                    int secondLastEntry = Integer.parseInt(lastIdVal.split("-")[1]);
-
-                    String newFirstEntry;
-                    String newSecondEntry;
-
-                    if (firstCurrentEntry.equalsIgnoreCase(lastIdVal.split("-")[0]) ){
-                        if (secondLastEntry < 9){
-                            int newVal = Integer.parseInt((String.valueOf(firstLastEntry)  + String.valueOf(secondLastEntry)) )   + 1;
-                            if (newVal < 10) {
-                                newFirstEntry = String.valueOf(firstLastEntry) ;
-                                newSecondEntry= String.valueOf(newVal) ;
-                            } else {
-                                newFirstEntry = String.valueOf(newVal).substring(0, String.valueOf(newVal).length() - 1);
-                                newSecondEntry = String.valueOf(newVal).substring(String.valueOf(newVal).length() - 1);
-                            }
-                        }else{
-                            newFirstEntry= firstCurrentEntry;
-                            newSecondEntry= String.valueOf(secondLastEntry+1);
-                        }
-
-                    }else{
-                        newFirstEntry = firstCurrentEntry;
-                        newSecondEntry = "0";
-                    }
-                    idVal = newFirstEntry + "-" + newSecondEntry;
-                } else {
-                    idVal = firstCurrentEntry + "-" + (firstCurrentEntry.equalsIgnoreCase("0") ? "1" : "0");
-                }
-
-            }
-
-            record.put("id", idVal);
-            int idx = 3;
-            while (idx < tokens.length) {
-                String key = tokens[idx++];
-                String val = tokens[idx];
-                record.put(key, val);
-                idx++;
-            }
-            streams.add(record);
-            STREAMS.put(id, streams);
-            return "$" + idVal.length() + "\r\n" + idVal + "\r\n";
-
-        } catch (Exception e) {
+            // compute() is atomic per key; if it throws, no (empty) stream gets created.
+            streams.compute(key, (k, entries) -> {
+                List<StreamEntry> list = entries != null ? entries : new ArrayList<>();
+                StreamId last = list.isEmpty() ? StreamId.ZERO : list.getLast().id();
+                added[0] = resolveId(idSpec, last);
+                list.add(new StreamEntry(added[0], fields));
+                return list;
+            });
+        } catch (IllegalArgumentException e) {
             return "-ERR " + e.getMessage() + "\r\n";
         }
+        String id = added[0].toString();
+        return "$" + utf8Length(id) + "\r\n" + id + "\r\n";
     }
 
-    private String checkValidId(String idVal, String lastIdVal) {
-        String currentFirstEntry = idVal.split("-")[0];
-        String currentSecondEntry = idVal.split("-")[1];
-
-        String lastFirstEntry = lastIdVal.split("-")[0];
-        String lastSecondEntry = lastIdVal.split("-")[1];
-        if (currentSecondEntry.equalsIgnoreCase("*")) return null;
-        if (Integer.parseInt(currentSecondEntry) == 0) {
-            if (Integer.parseInt(currentSecondEntry) <= 0)
-                return "-ERR The ID specified in XADD must be greater than 0-0\r\n";
-        }
-        int compareEntry = Long.compareUnsigned(Long.parseLong(currentFirstEntry),
-                Long.parseLong(lastFirstEntry));
-        if (compareEntry < 0) {
-            return "-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n";
-        } else if (compareEntry == 0) {
-
-            if (Integer.parseInt(currentSecondEntry) > Integer.parseInt(lastSecondEntry)) return null;
-            return "-ERR The ID specified in XADD is equal or smaller than the target stream top item\r\n";
-        }
-
-        return null;
-    }
-
-    private boolean checkValidId(String idVal) {
-        String[] tokens = idVal.split("-");
-        String firstToken = tokens[0];
-        String secondToken = tokens[1];
-        try {
-            Long.parseLong(firstToken);
-            Pattern pattern = Pattern.compile("^[a-zA-Z0-9*]+$");
-            if (!pattern.matcher(secondToken).matches()) {
-                throw new RuntimeException("In Valid Stream Id");
+    /**
+     * Turns "*", "ms-*" or "ms-seq" into a concrete ID that is strictly greater than {@code last}.
+     */
+    private static StreamId resolveId(String spec, StreamId last) {
+        StreamId id;
+        if (spec.equals("*")) {
+            long ms = Math.max(System.currentTimeMillis(), last.ms());
+            id = new StreamId(ms, ms == last.ms() ? last.seq() + 1 : 0);
+        } else {
+            String[] parts = spec.split("-", 2);
+            if (parts.length != 2) throw new IllegalArgumentException(ERR_ID);
+            long ms = parseLong(parts[0]);
+            if (parts[1].equals("*")) {
+                if (ms < last.ms()) throw new IllegalArgumentException(ERR_SMALL);
+                id = new StreamId(ms, ms == last.ms() ? last.seq() + 1 : 0);
+            } else {
+                id = new StreamId(ms, parseLong(parts[1]));
             }
-            return true;
-        } catch (Exception e) {
-            return false;
         }
+        if (id.compareTo(StreamId.ZERO) <= 0) throw new IllegalArgumentException(ERR_ZERO);
+        if (id.compareTo(last) <= 0) throw new IllegalArgumentException(ERR_SMALL);
+        return id;
+    }
 
+    private static long parseLong(String s) {
+        try {
+            return Long.parseLong(s);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(ERR_ID);
+        }
     }
 
     private String type(String[] tokens) {
@@ -220,7 +167,7 @@ public class Redis {
             return "+string\r\n";
         }
 
-        if (STREAMS.containsKey(key)) {
+        if (streams.containsKey(key)) {
             return "+stream\r\n";
         }
         return "+none\r\n";
