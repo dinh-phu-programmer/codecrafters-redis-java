@@ -97,56 +97,56 @@ public class Redis {
     }
 
     private String xrange(String[] tokens) {
-        if (tokens.length < 4) return "-ERR invalid command";
-        String start= tokens[2];
-        String end = tokens[3];
-        String key = tokens[1];
-        long startMs = start.contains("-") ? parseLong(start.split("-")[0]) : parseLong(start);
-        long endMs = end.contains("-") ? parseLong(end.split("-")[0])  : parseLong(end);
+        if (tokens.length < 4) return "-ERR wrong number of arguments for 'xrange' command\r\n";
 
-        long startSeq = start.contains("-") ? parseLong(start.split("-")[1]) : 0;
-        long endSeq = end.contains("-") ? parseLong(end.split("-")[1])  : Long.MAX_VALUE;
+        StreamId start;
+        StreamId end;
+        try {
+            start = parseRangeId(tokens[2], true);
+            end = parseRangeId(tokens[3], false);
+        } catch (IllegalArgumentException e) {
+            return "-ERR " + e.getMessage() + "\r\n";
+        }
 
-       List<StreamEntry> entries = streams.getOrDefault(key,null);
-       if (entries== null || entries.isEmpty()) return "*-1\r\n";
+        List<StreamEntry> entries = streams.get(tokens[1]);
+        if (entries == null) return "*0\r\n";
 
-       List<StreamEntry> filteredEntries = entries.stream().filter(e -> {
-           StreamId elementId = e.id();
-           if (elementId.ms() < startMs || elementId.ms() > endMs) return false;
-           if (elementId.ms() == startMs && elementId.seq() < startSeq) return false;
-           if (elementId.ms() == endMs && elementId.seq() > endSeq) return false;
-           return true;
-       }).collect(Collectors.toCollection(ArrayList::new));
+        List<StreamEntry> matched;
+        synchronized (entries) { // xadd locks on the same list
+            matched = entries.stream()
+                    .filter(e -> e.id().compareTo(start) >= 0 && e.id().compareTo(end) <= 0)
+                    .toList();
+        }
 
-       StringBuilder builder= new StringBuilder();
-       builder.append("*").append(filteredEntries.size()).append("\r\n");
+        StringBuilder out = new StringBuilder("*").append(matched.size()).append("\r\n");
+        matched.forEach(e -> appendEntry(out, e));
+        return out.toString();
+    }
 
-       for (StreamEntry entry : filteredEntries){
-           builder.append("*2\r\n");
-           builder.append("$")
-                   .append(String.valueOf(entry.id()).length())
-                   .append("\r\n")
-                   .append(entry.id())
-                   .append("\r\n");
+    /**
+     * "-" / "+" are the stream's min/max; a missing seq defaults to 0 (start) or MAX (end).
+     */
+    private static StreamId parseRangeId(String spec, boolean isStart) {
+        if (spec.equals("-")) return StreamId.ZERO;
+        if (spec.equals("+")) return new StreamId(Long.MAX_VALUE, Long.MAX_VALUE);
+        String[] parts = spec.split("-", 2);
+        long ms = parseLong(parts[0]);
+        long seq = parts.length == 2 ? parseLong(parts[1]) : (isStart ? 0 : Long.MAX_VALUE);
+        return new StreamId(ms, seq);
+    }
 
-          Map<String,String> entryVal =  entry.fields();
+    private static void appendEntry(StringBuilder out, StreamEntry entry) {
+        out.append("*2\r\n");
+        appendBulk(out, entry.id().toString());
+        out.append("*").append(entry.fields().size() * 2).append("\r\n");
+        entry.fields().forEach((k, v) -> {
+            appendBulk(out, k);
+            appendBulk(out, v);
+        });
+    }
 
-          builder.append("*").append(entryVal.size()*2).append("\r\n");
-          for (Map.Entry<String,String> detailVal: entryVal.entrySet()){
-              builder.append("$")
-                      .append(detailVal.getKey().length())
-                      .append("\r\n")
-                      .append(detailVal.getKey())
-                      .append("\r\n");
-              builder.append("$")
-                      .append(detailVal.getValue().length())
-                      .append("\r\n")
-                      .append(detailVal.getValue())
-                      .append("\r\n");
-           }
-       }
-
-        return builder.toString();
+    private static void appendBulk(StringBuilder out, String s) {
+        out.append("$").append(utf8Length(s)).append("\r\n").append(s).append("\r\n");
     }
 
     private static final String ERR_ZERO = "The ID specified in XADD must be greater than 0-0";
@@ -171,9 +171,11 @@ public class Redis {
             // compute() is atomic per key; if it throws, no (empty) stream gets created.
             streams.compute(key, (k, entries) -> {
                 List<StreamEntry> list = entries != null ? entries : new ArrayList<>();
-                StreamId last = list.isEmpty() ? StreamId.ZERO : list.getLast().id();
-                added[0] = resolveId(idSpec, last);
-                list.add(new StreamEntry(added[0], fields));
+                synchronized (list) { // xrange reads under the same lock
+                    StreamId last = list.isEmpty() ? StreamId.ZERO : list.getLast().id();
+                    added[0] = resolveId(idSpec, last);
+                    list.add(new StreamEntry(added[0], fields));
+                }
                 return list;
             });
         } catch (IllegalArgumentException e) {
