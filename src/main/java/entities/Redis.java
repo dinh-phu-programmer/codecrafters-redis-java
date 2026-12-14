@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -25,6 +26,11 @@ public class Redis {
     private final Lock lock = new ReentrantLock();
     private final Condition threadCondition = lock.newCondition();
     private final Map<String, List<StreamEntry>> streams = new ConcurrentHashMap<>();
+    // Dedicated lock/condition for blocking XREAD. Kept apart from `lock`/`threadCondition` (used by
+    // BLPOP) so list pushes don't wake stream readers and XADD doesn't wake list waiters.
+    private final Lock streamLock = new ReentrantLock();
+    private final Condition streamCondition = streamLock.newCondition();
+    private static final String NULL_ARRAY = "*-1\r\n";
 
     public void operation() {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -39,7 +45,6 @@ public class Redis {
                 final Socket client = serverSocket.accept();
                 final InputStream clientInputStr = new BufferedInputStream(client.getInputStream());
                 final OutputStream clientOutputStr = client.getOutputStream();
-                final String uniqueClientId = UUID.randomUUID().toString();
 
                 executor.submit(() -> {
 
@@ -125,49 +130,86 @@ public class Redis {
     }
 
     /**
-     * XREAD STREAMS key [key ...] id [id ...]
+     * XREAD [BLOCK milliseconds] STREAMS key [key ...] id [id ...]
      *
-     * Layout of tokens: [XREAD, STREAMS, k1..kN, id1..idN]. The tail after "STREAMS" is split in half:
-     * the first half are the stream keys, the second half are the matching "exclusive" start IDs.
-     *
-     * Reply (RESP2): array of [key, [entry, entry, ...]] pairs - only streams that actually
-     * have new entries are included. If none do, reply is a null array (*-1), same as real Redis.
+     * Without BLOCK: returns immediately (data or null array).
+     * With BLOCK ms>0: waits up to ms for an entry newer than the given ID, else null array.
+     * With BLOCK 0:    waits indefinitely, as real Redis does.
      */
-    private String xread(String[] tokens) {
-        // Need at least: XREAD STREAMS key id  (4 tokens), and keys/ids must pair up evenly.
-        if (tokens.length < 4 || !tokens[1].equalsIgnoreCase("STREAMS") || (tokens.length - 2) % 2 != 0) {
+    private String xread(String[] tokens) throws InterruptedException {
+        long blockMillis = -1;      // -1 means "not blocking"
+        int streamsIdx = 1;         // index where the STREAMS keyword is expected
+        if (tokens.length > 2 && tokens[1].equalsIgnoreCase("BLOCK")) {
+            blockMillis = Long.parseLong(tokens[2]);   // NumberFormatException -> "-ERR invalid arguments" upstream
+            if (blockMillis < 0) return "-ERR timeout is negative\r\n";
+            streamsIdx = 3;         // STREAMS moves behind "BLOCK <ms>"
+        }
+
+        // Everything after STREAMS is N keys followed by N ids, so the count must be even and >= 2.
+        int argCount = tokens.length - streamsIdx - 1;
+        if (argCount < 2 || argCount % 2 != 0 || !tokens[streamsIdx].equalsIgnoreCase("STREAMS")) {
             return "-ERR wrong number of arguments for 'xread' command\r\n";
         }
 
-        int streamCount = (tokens.length - 2) / 2;   // number of key/id pairs
-        StringBuilder body = new StringBuilder();      // serialized per-stream replies
-        int streamsWithData = 0;                       // becomes the outer array length
-
+        // Parse keys and exclusive start IDs once, up front, so retries in the wait loop don't re-parse.
+        int streamCount = argCount / 2;
+        String[] keys = new String[streamCount];
+        StreamId[] afters = new StreamId[streamCount];
         for (int i = 0; i < streamCount; i++) {
-            String key = tokens[2 + i];                // i-th key
-            StreamId after;
+            keys[i] = tokens[streamsIdx + 1 + i];
             try {
-                // Reuse the XRANGE parser: "5" -> 5-0, "5-3" -> 5-3. isStart=true so missing seq = 0.
-                after = parseRangeId(tokens[2 + streamCount + i], true);
+                // Reuse the XRANGE parser: "5" -> 5-0, "5-3" -> 5-3.
+                afters[i] = parseRangeId(tokens[streamsIdx + 1 + streamCount + i], true);
             } catch (IllegalArgumentException e) {
                 return "-ERR " + e.getMessage() + "\r\n";
             }
-
-            List<StreamEntry> entries = streams.get(key);
-            if (entries == null) continue;             // unknown stream: skip, like Redis does
-
-            List<StreamEntry> matched = entriesAfter(entries, after);
-            if (matched.isEmpty()) continue;           // nothing newer: omit this stream from the reply
-
-            streamsWithData++;
-            body.append("*2\r\n");                     // [key, entries]
-            appendBulk(body, key);
-            body.append("*").append(matched.size()).append("\r\n");
-            matched.forEach(e -> appendEntry(body, e)); // reuse XRANGE's entry encoder (DRY)
         }
 
-        if (streamsWithData == 0) return "*-1\r\n";    // RESP2 null array
-        return "*" + streamsWithData + "\r\n" + body;
+        // Fast path: no BLOCK -> single non-waiting read.
+        if (blockMillis < 0) {
+            String reply = readStreams(keys, afters);
+            return reply != null ? reply : NULL_ARRAY;
+        }
+
+        long nanos = TimeUnit.MILLISECONDS.toNanos(blockMillis);
+        streamLock.lock();
+        try {
+            String reply;
+            // Re-check after every wakeup: handles spurious wakeups and entries added to *other* streams.
+            while ((reply = readStreams(keys, afters)) == null) {
+                if (blockMillis == 0) {
+                    streamCondition.await();                   // BLOCK 0: wait forever
+                } else {
+                    if (nanos <= 0) return NULL_ARRAY;         // timed out with nothing new
+                    nanos = streamCondition.awaitNanos(nanos); // returns the remaining time
+                }
+            }
+            return reply;
+        } finally {
+            streamLock.unlock();
+        }
+    }
+
+    /**
+     * Builds the XREAD reply for the given key/exclusive-ID pairs, or returns null if no stream has
+     * newer entries. Pure read, never waits.
+     */
+    private String readStreams(String[] keys, StreamId[] afters) {
+        StringBuilder body = new StringBuilder();
+        int streamsWithData = 0;
+        for (int i = 0; i < keys.length; i++) {
+            List<StreamEntry> entries = streams.get(keys[i]);
+            if (entries == null) continue;                 // unknown stream: skip
+            List<StreamEntry> matched = entriesAfter(entries, afters[i]);
+            if (matched.isEmpty()) continue;               // nothing newer: omit from reply
+
+            streamsWithData++;
+            body.append("*2\r\n");                         // [key, entries]
+            appendBulk(body, keys[i]);
+            body.append("*").append(matched.size()).append("\r\n");
+            matched.forEach(e -> appendEntry(body, e));    // reuse XRANGE's entry encoder (DRY)
+        }
+        return streamsWithData == 0 ? null : "*" + streamsWithData + "\r\n" + body;
     }
 
     /**
@@ -251,6 +293,15 @@ public class Redis {
             });
         } catch (IllegalArgumentException e) {
             return "-ERR " + e.getMessage() + "\r\n";
+        }
+        // Entry is now visible in `streams`. Wake every blocked XREAD so it can re-check its streams.
+        // Signalling under streamLock guarantees a reader is either before its check (will see the
+        // entry) or already waiting (will be woken), so no wakeup is ever lost.
+        streamLock.lock();
+        try {
+            streamCondition.signalAll();
+        } finally {
+            streamLock.unlock();
         }
         String id = added[0].toString();
         return "$" + utf8Length(id) + "\r\n" + id + "\r\n";
