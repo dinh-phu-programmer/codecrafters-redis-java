@@ -65,6 +65,7 @@ public class Redis {
                                         case "TYPE" -> type(tokens);
                                         case "XADD" -> xadd(tokens);
                                         case "XRANGE" -> xrange(tokens);
+                                        case "XREAD" -> xread(tokens);   // NEW: read entries with ID strictly greater than the given one
                                         default -> "-ERR unknown command\r\n";
                                     };
                                 } else {
@@ -121,6 +122,76 @@ public class Redis {
         StringBuilder out = new StringBuilder("*").append(matched.size()).append("\r\n");
         matched.forEach(e -> appendEntry(out, e));
         return out.toString();
+    }
+
+    /**
+     * XREAD STREAMS key [key ...] id [id ...]
+     *
+     * Layout of tokens: [XREAD, STREAMS, k1..kN, id1..idN]. The tail after "STREAMS" is split in half:
+     * the first half are the stream keys, the second half are the matching "exclusive" start IDs.
+     *
+     * Reply (RESP2): array of [key, [entry, entry, ...]] pairs - only streams that actually
+     * have new entries are included. If none do, reply is a null array (*-1), same as real Redis.
+     */
+    private String xread(String[] tokens) {
+        // Need at least: XREAD STREAMS key id  (4 tokens), and keys/ids must pair up evenly.
+        if (tokens.length < 4 || !tokens[1].equalsIgnoreCase("STREAMS") || (tokens.length - 2) % 2 != 0) {
+            return "-ERR wrong number of arguments for 'xread' command\r\n";
+        }
+
+        int streamCount = (tokens.length - 2) / 2;   // number of key/id pairs
+        StringBuilder body = new StringBuilder();      // serialized per-stream replies
+        int streamsWithData = 0;                       // becomes the outer array length
+
+        for (int i = 0; i < streamCount; i++) {
+            String key = tokens[2 + i];                // i-th key
+            StreamId after;
+            try {
+                // Reuse the XRANGE parser: "5" -> 5-0, "5-3" -> 5-3. isStart=true so missing seq = 0.
+                after = parseRangeId(tokens[2 + streamCount + i], true);
+            } catch (IllegalArgumentException e) {
+                return "-ERR " + e.getMessage() + "\r\n";
+            }
+
+            List<StreamEntry> entries = streams.get(key);
+            if (entries == null) continue;             // unknown stream: skip, like Redis does
+
+            List<StreamEntry> matched = entriesAfter(entries, after);
+            if (matched.isEmpty()) continue;           // nothing newer: omit this stream from the reply
+
+            streamsWithData++;
+            body.append("*2\r\n");                     // [key, entries]
+            appendBulk(body, key);
+            body.append("*").append(matched.size()).append("\r\n");
+            matched.forEach(e -> appendEntry(body, e)); // reuse XRANGE's entry encoder (DRY)
+        }
+
+        if (streamsWithData == 0) return "*-1\r\n";    // RESP2 null array
+        return "*" + streamsWithData + "\r\n" + body;
+    }
+
+    /**
+     * Returns a snapshot of all entries whose ID is strictly greater than {@code after}.
+     *
+     * Entries are stored in strictly increasing ID order (XADD enforces it), so we binary search for
+     * the first entry with id > after: O(log n) instead of scanning the whole stream. The lock is
+     * the same monitor XADD uses; we only hold it long enough to copy the matching tail, so
+     * response serialization happens outside the lock.
+     */
+    private static List<StreamEntry> entriesAfter(List<StreamEntry> entries, StreamId after) {
+        synchronized (entries) {
+            int lo = 0, hi = entries.size();           // search window [lo, hi)
+            while (lo < hi) {
+                int mid = (lo + hi) >>> 1;             // unsigned shift avoids int overflow
+                if (entries.get(mid).id().compareTo(after) <= 0) {
+                    lo = mid + 1;                      // mid is too small/equal -> exclusive, look right
+                } else {
+                    hi = mid;                          // mid qualifies, but maybe an earlier one does too
+                }
+            }
+            // lo == index of first entry with id > after (or size() if none)
+            return new ArrayList<>(entries.subList(lo, entries.size()));
+        }
     }
 
     /**
