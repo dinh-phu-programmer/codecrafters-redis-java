@@ -135,6 +135,7 @@ public class Redis {
      * Without BLOCK: returns immediately (data or null array).
      * With BLOCK ms>0: waits up to ms for an entry newer than the given ID, else null array.
      * With BLOCK 0:    waits indefinitely, as real Redis does.
+     * ID "$": only entries added after the command was received (resolved once, up front).
      */
     private String xread(String[] tokens) throws InterruptedException {
         long blockMillis = -1;      // -1 means "not blocking"
@@ -157,9 +158,14 @@ public class Redis {
         StreamId[] afters = new StreamId[streamCount];
         for (int i = 0; i < streamCount; i++) {
             keys[i] = tokens[streamsIdx + 1 + i];
+            String idSpec = tokens[streamsIdx + 1 + streamCount + i];
             try {
-                // Reuse the XRANGE parser: "5" -> 5-0, "5-3" -> 5-3.
-                afters[i] = parseRangeId(tokens[streamsIdx + 1 + streamCount + i], true);
+                // "$" = "only entries added after this command". Resolve it ONCE here to the stream's
+                // current last ID; the wait loop then treats it as a normal exclusive lower bound.
+                // Re-resolving on each wakeup would move the cursor and could skip new entries.
+                afters[i] = idSpec.equals("$")
+                        ? lastIdOf(keys[i])
+                        : parseRangeId(idSpec, true);   // reuse XRANGE parser: "5" -> 5-0, "5-3" -> 5-3
             } catch (IllegalArgumentException e) {
                 return "-ERR " + e.getMessage() + "\r\n";
             }
@@ -210,6 +216,20 @@ public class Redis {
             matched.forEach(e -> appendEntry(body, e));    // reuse XRANGE's entry encoder (DRY)
         }
         return streamsWithData == 0 ? null : "*" + streamsWithData + "\r\n" + body;
+    }
+
+    /**
+     * Highest ID currently in the stream, or 0-0 if the stream doesn't exist or is empty (so any
+     * later XADD, which must be > 0-0, counts as "new"). O(1): entries are kept in increasing ID
+     * order, so the last element is the maximum. Locks the same monitor as XADD/XRANGE so we never
+     * observe a half-appended list.
+     */
+    private StreamId lastIdOf(String key) {
+        List<StreamEntry> entries = streams.get(key);
+        if (entries == null) return StreamId.ZERO;
+        synchronized (entries) {
+            return entries.isEmpty() ? StreamId.ZERO : entries.getLast().id();
+        }
     }
 
     /**
