@@ -61,6 +61,7 @@ public class Redis {
                                         case "ECHO" -> "$" + utf8Length(tokens[1]) + "\r\n" + tokens[1] + "\r\n";
                                         case "SET" -> set(tokens);
                                         case "GET" -> get(tokens);
+                                        case "INCR" -> incr(tokens);
                                         case "RPUSH" -> rpush(tokens);
                                         case "LPUSH" -> lpush(tokens);
                                         case "LRANGE" -> lrange(tokens);
@@ -470,11 +471,24 @@ public class Redis {
         return stringStore.get(tokens[1]);
     }
 
+    /** INCR key -> RESP integer with the new value, or a Redis-style error. */
+    private static String incr(String[] tokens) {
+        if (tokens.length != 2) return "-ERR wrong number of arguments for 'incr' command\r\n";
+        try {
+            return ":" + stringStore.incr(tokens[1]) + "\r\n";
+        } catch (NumberFormatException e) {
+            // Handled here so the client gets the exact Redis message, not the generic "invalid arguments".
+            return "-ERR value is not an integer or out of range\r\n";
+        } catch (ArithmeticException e) {
+            return "-ERR increment or decrement would overflow\r\n";
+        }
+    }
+
     private static String set(String[] tokens) {
         if (tokens.length < 3) return "-ERR unknown command\r\n";
         Record record = stringStore;
         if (tokens.length == 5) {
-            long expiredTime = Long.parseLong(tokens[4]);
+            long expiredTime = parseLong(tokens[4]);
             record.set(tokens[1], tokens[2], tokens[3], expiredTime);
         } else if (tokens.length == 3) {
             record.set(tokens[1], tokens[2]);
