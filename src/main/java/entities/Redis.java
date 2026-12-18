@@ -32,8 +32,8 @@ public class Redis {
     private final Condition streamCondition = streamLock.newCondition();
     private static final String NULL_ARRAY = "*-1\r\n";
     // Commands that control the transaction itself. They must run immediately, even inside MULTI,
-    // instead of being queued. Set.of gives O(1) lookup. DISCARD joins this set when implemented.
-    private static final Set<String> TRANSACTION_CONTROL = Set.of("MULTI", "EXEC");
+    // instead of being queued. Set.of gives O(1) lookup.
+    private static final Set<String> TRANSACTION_CONTROL = Set.of("MULTI", "EXEC", "DISCARD");
 
     public void operation() {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -118,6 +118,7 @@ public class Redis {
                 case "XREAD" -> xread(tokens);   // NEW: read entries with ID strictly greater than the given one
                 case "MULTI" -> multi(tokens, session);   // begin a transaction
                 case "EXEC" -> exec(tokens, session);     // run the queued transaction
+                case "DISCARD" -> discard(tokens, session);   // abort the transaction
                 default -> "-ERR unknown command\r\n";
             };
         } catch (NumberFormatException | IndexOutOfBoundsException | NoSuchElementException e) {
@@ -543,6 +544,20 @@ public class Redis {
             out.append(dispatch(queuedTokens[0].toUpperCase(), queuedTokens, session));
         }
         return out.toString();
+    }
+
+    /**
+     * DISCARD -> aborts the transaction: drops every queued command and returns "+OK".
+     * Outside a transaction it is an error, like EXEC. endTransaction() already clears the flag
+     * and releases the queue, so no session changes are needed. O(1), no locks (the session is
+     * confined to this connection's thread). The discarded commands never ran, so the
+     * database is untouched.
+     */
+    private static String discard(String[] tokens, ClientSession session) {
+        if (tokens.length != 1) return "-ERR wrong number of arguments for 'discard' command\r\n";
+        if (!session.isInTransaction()) return "-ERR DISCARD without MULTI\r\n";
+        session.endTransaction();
+        return "+OK\r\n";
     }
 
     private static String set(String[] tokens) {
