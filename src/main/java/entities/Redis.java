@@ -31,6 +31,9 @@ public class Redis {
     private final Lock streamLock = new ReentrantLock();
     private final Condition streamCondition = streamLock.newCondition();
     private static final String NULL_ARRAY = "*-1\r\n";
+    // Commands that control the transaction itself. They must run immediately, even inside MULTI,
+    // instead of being queued. Set.of gives O(1) lookup. DISCARD joins this set when implemented.
+    private static final Set<String> TRANSACTION_CONTROL = Set.of("MULTI", "EXEC");
 
     public void operation() {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -58,26 +61,14 @@ public class Redis {
                             try {
                                 if (tokens != null && tokens.length > 0) {
                                     String command = tokens[0].toUpperCase();
-                                    responseMessages = switch (command) {
-                                        case "PING" -> "+PONG\r\n";
-                                        case "ECHO" -> "$" + utf8Length(tokens[1]) + "\r\n" + tokens[1] + "\r\n";
-                                        case "SET" -> set(tokens);
-                                        case "GET" -> get(tokens);
-                                        case "INCR" -> incr(tokens);
-                                        case "RPUSH" -> rpush(tokens);
-                                        case "LPUSH" -> lpush(tokens);
-                                        case "LRANGE" -> lrange(tokens);
-                                        case "LLEN" -> llen(tokens);
-                                        case "LPOP" -> lpop(tokens);
-                                        case "BLPOP" -> blpop(tokens);
-                                        case "TYPE" -> type(tokens);
-                                        case "XADD" -> xadd(tokens);
-                                        case "XRANGE" -> xrange(tokens);
-                                        case "XREAD" -> xread(tokens);   // NEW: read entries with ID strictly greater than the given one
-                                        case "MULTI" -> multi(tokens, session);   // begin a transaction
-                                        case "EXEC" -> exec(tokens, session);     // execute (for now: empty) transaction
-                                        default -> "-ERR unknown command\r\n";
-                                    };
+                                    if (session.isInTransaction() && !TRANSACTION_CONTROL.contains(command)) {
+                                        // Inside MULTI: remember the command and acknowledge. Nothing is executed and the
+                                        // database is not touched until EXEC.
+                                        session.enqueue(tokens);
+                                        responseMessages = "+QUEUED\r\n";
+                                    } else {
+                                        responseMessages = dispatch(command, tokens, session);
+                                    }
                                 } else {
                                     responseMessages = "-ERR unknown command\r\n";
                                 }
@@ -105,6 +96,33 @@ public class Redis {
                 System.out.println("IOException: " + e.getMessage());
             }
         }
+    }
+
+    /**
+     * Routes one command to its handler. This was the inline switch in the connection loop.
+     * It is extracted so EXEC (next stage) can replay queued commands through the same code (DRY).
+     */
+    private String dispatch(String command, String[] tokens, ClientSession session) throws InterruptedException {
+        return switch (command) {
+            case "PING" -> "+PONG\r\n";
+            case "ECHO" -> "$" + utf8Length(tokens[1]) + "\r\n" + tokens[1] + "\r\n";
+            case "SET" -> set(tokens);
+            case "GET" -> get(tokens);
+            case "INCR" -> incr(tokens);
+            case "RPUSH" -> rpush(tokens);
+            case "LPUSH" -> lpush(tokens);
+            case "LRANGE" -> lrange(tokens);
+            case "LLEN" -> llen(tokens);
+            case "LPOP" -> lpop(tokens);
+            case "BLPOP" -> blpop(tokens);
+            case "TYPE" -> type(tokens);
+            case "XADD" -> xadd(tokens);
+            case "XRANGE" -> xrange(tokens);
+            case "XREAD" -> xread(tokens);   // NEW: read entries with ID strictly greater than the given one
+            case "MULTI" -> multi(tokens, session);   // begin a transaction
+            case "EXEC" -> exec(tokens, session);     // execute (for now: empty) transaction
+            default -> "-ERR unknown command\r\n";
+        };
     }
 
     private String xrange(String[] tokens) {

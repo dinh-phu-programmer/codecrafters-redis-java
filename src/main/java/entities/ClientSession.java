@@ -1,5 +1,8 @@
 package entities;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * State that belongs to ONE client connection (as opposed to Redis, which is shared by all).
  *
@@ -14,6 +17,10 @@ package entities;
 public final class ClientSession {
     private boolean inTransaction;
 
+    // Commands received after MULTI, in arrival order. Allocated lazily: most connections never
+    // open a transaction, so they pay no memory for it.
+    private List<String[]> queuedCommands;
+
     /** True between MULTI and EXEC/DISCARD. */
     public boolean isInTransaction() {
         return inTransaction;
@@ -24,8 +31,15 @@ public final class ClientSession {
         inTransaction = true;
     }
 
+    /** Stores a command to run at EXEC. O(1) amortized. The command is not executed here. */
+    public void enqueue(String[] tokens) {
+        if (queuedCommands == null) queuedCommands = new ArrayList<>();
+        queuedCommands.add(tokens);
+    }
+
     /** EXEC/DISCARD: close the transaction, so a following EXEC reports "EXEC without MULTI". */
     public void endTransaction() {
         inTransaction = false;
+        queuedCommands = null;   // release the queued commands for GC
     }
 }
