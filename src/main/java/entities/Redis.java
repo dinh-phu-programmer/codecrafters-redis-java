@@ -73,6 +73,7 @@ public class Redis {
                                         case "XRANGE" -> xrange(tokens);
                                         case "XREAD" -> xread(tokens);   // NEW: read entries with ID strictly greater than the given one
                                         case "MULTI" -> multi(tokens);   // NEW: begin a transaction (this stage only acknowledges it)
+                                        case "EXEC" -> exec(tokens);     // NEW: execute queued transaction (only the "no MULTI" case for now)
                                         default -> "-ERR unknown command\r\n";
                                     };
                                 } else {
@@ -500,6 +501,22 @@ public class Redis {
     private static String multi(String[] tokens) {
         if (tokens.length != 1) return "-ERR wrong number of arguments for 'multi' command\r\n";
         return "+OK\r\n";
+    }
+
+    /**
+     * EXEC -> error when no transaction is open.
+     *
+     * Right now MULTI keeps no per-connection state, so every EXEC counts as "EXEC without MULTI".
+     * Like multi(), this is static, lock-free and O(1).
+     *
+     * Next stage: the in-transaction flag and command queue will live in the connection task's
+     * scope (see the note on multi()). exec() will then take that connection state:
+     *   - flag not set -> return the error below (this branch stays as it is)
+     *   - flag set     -> run the queued commands and return them as a RESP array
+     */
+    private static String exec(String[] tokens) {
+        if (tokens.length != 1) return "-ERR wrong number of arguments for 'exec' command\r\n";
+        return "-ERR EXEC without MULTI\r\n";
     }
 
     private static String set(String[] tokens) {
