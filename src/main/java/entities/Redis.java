@@ -72,6 +72,7 @@ public class Redis {
                                         case "XADD" -> xadd(tokens);
                                         case "XRANGE" -> xrange(tokens);
                                         case "XREAD" -> xread(tokens);   // NEW: read entries with ID strictly greater than the given one
+                                        case "MULTI" -> multi(tokens);   // NEW: begin a transaction (this stage only acknowledges it)
                                         default -> "-ERR unknown command\r\n";
                                     };
                                 } else {
@@ -482,6 +483,23 @@ public class Redis {
         } catch (ArithmeticException e) {
             return "-ERR increment or decrement would overflow\r\n";
         }
+    }
+
+    /**
+     * MULTI -> "+OK".
+     *
+     * Real Redis takes no arguments here, so extra tokens get the standard arity error.
+     * It is static and touches no shared state, so it needs no lock and costs O(1).
+     *
+     * Next stages (EXEC / DISCARD) need state per connection: an "in transaction" flag and a
+     * queue of commands. That state belongs in the client task's scope, not in a field of
+     * Redis, because Redis is shared by every connection. When we get there, the
+     * dispatch logic can be extracted into a command-handler/Command-pattern design.
+     * Doing that now would be over-engineering for a stage that only returns +OK.
+     */
+    private static String multi(String[] tokens) {
+        if (tokens.length != 1) return "-ERR wrong number of arguments for 'multi' command\r\n";
+        return "+OK\r\n";
     }
 
     private static String set(String[] tokens) {
