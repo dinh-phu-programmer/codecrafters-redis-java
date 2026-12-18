@@ -3,7 +3,15 @@ import entities.Redis;
 public class Main {
 
     public static void main(String[] args) {
-        Redis redis = new Redis();
+        int defaultPort= 6379;
+        for (int i =0 ;i< args.length; i++){
+            if (args[i].contains("--port")){
+                defaultPort= Integer.parseInt(args[++i]);
+                break;
+            }
+        }
+        Redis redis = new Redis(defaultPort);
+        System.out.println("Redis Server Listening on port: "+ defaultPort);
         redis.operation();
     }
 

@@ -22,7 +22,7 @@ public class Redis {
     private static final LISTS redisLists = new LISTS("global", new ConcurrentHashMap<>());
     private static final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(5);
     private static final Record stringStore = new Record("global", new ConcurrentHashMap<>(), scheduler);
-    private final int PORT = 6379;
+    private final int PORT;
     private final Lock lock = new ReentrantLock();
     private final Condition threadCondition = lock.newCondition();
     private final Map<String, List<StreamEntry>> streams = new ConcurrentHashMap<>();
@@ -38,6 +38,10 @@ public class Redis {
     private static final WatchRegistry watchRegistry = new WatchRegistry();
     // Commands that modify the key in tokens[1]; they dirty any connection watching that key.
     private static final Set<String> WRITE_COMMANDS = Set.of("SET", "INCR", "RPUSH", "LPUSH", "LPOP", "BLPOP", "XADD");
+
+    public Redis(int port) {
+        PORT = port;
+    }
 
     public void operation() {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
