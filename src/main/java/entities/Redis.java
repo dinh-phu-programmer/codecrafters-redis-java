@@ -34,6 +34,10 @@ public class Redis {
     // Commands that control the transaction itself. They must run immediately, even inside MULTI,
     // instead of being queued. Set.of gives O(1) lookup.
     private static final Set<String> TRANSACTION_CONTROL = Set.of("MULTI", "EXEC", "DISCARD", "WATCH");
+    // Shared index of which connections watch which keys (optimistic locking for WATCH).
+    private static final WatchRegistry watchRegistry = new WatchRegistry();
+    // Commands that modify the key in tokens[1]; they dirty any connection watching that key.
+    private static final Set<String> WRITE_COMMANDS = Set.of("SET", "INCR", "RPUSH", "LPUSH", "LPOP", "BLPOP", "XADD");
 
     public void operation() {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -51,10 +55,11 @@ public class Redis {
 
                 executor.submit(() -> {
 
+                    // One session per connection: holds MULTI/EXEC/WATCH state; never shared between clients.
+                    // Declared before the try so the finally block can clean up its watches.
+                    final ClientSession session = new ClientSession();
                     // Each client socket is closed when its task ends (client disconnect or error).
                     try (client) {
-                        // One session per connection: holds MULTI/EXEC state; never shared between clients.
-                        final ClientSession session = new ClientSession();
                         String[] tokens;
                         while ((tokens = readCommand(clientInputStr)) != null) {
                             String responseMessages = null;
@@ -77,6 +82,9 @@ public class Redis {
                     } catch (Exception e) {
                         System.out.println(e.getMessage());
                         throw new RuntimeException(e);
+                    } finally {
+                        // Connection is gone: stop watching so dead sessions don't pile up in the registry.
+                        watchRegistry.unwatchAll(session);
                     }
                 });
             }
@@ -95,10 +103,26 @@ public class Redis {
     }
 
     /**
+     * Entry point for running one command. For writes it flags watchers of the key both before
+     * and after the change: touching only after would let an EXEC slip in between the write and
+     * the touch, touching only before would let a WATCH slip in between the touch and the write.
+     * Both touches are nearly free when nothing is watched. Non-writes go straight to route().
+     */
+    private String dispatch(String command, String[] tokens, ClientSession session) throws InterruptedException {
+        if (tokens.length < 2 || !WRITE_COMMANDS.contains(command)) return route(command, tokens, session);
+        watchRegistry.touch(tokens[1]);
+        try {
+            return route(command, tokens, session);
+        } finally {
+            watchRegistry.touch(tokens[1]);
+        }
+    }
+
+    /**
      * Routes one command to its handler. Shared by the connection loop and EXEC (DRY).
      * Also owns the argument-error handling, so a bad command gives a RESP error for itself only.
      */
-    private String dispatch(String command, String[] tokens, ClientSession session) throws InterruptedException {
+    private String route(String command, String[] tokens, ClientSession session) throws InterruptedException {
         try {
             return switch (command) {
                 case "PING" -> "+PONG\r\n";
@@ -119,7 +143,7 @@ public class Redis {
                 case "MULTI" -> multi(tokens, session);   // begin a transaction
                 case "EXEC" -> exec(tokens, session);     // run the queued transaction
                 case "DISCARD" -> discard(tokens, session);   // abort the transaction
-                case "WATCH" -> watch(tokens, session);   // start watching keys (this stage only acknowledges it)
+                case "WATCH" -> watch(tokens, session);   // start watching keys
                 default -> "-ERR unknown command\r\n";
             };
         } catch (NumberFormatException | IndexOutOfBoundsException | NoSuchElementException e) {
@@ -525,6 +549,8 @@ public class Redis {
     /**
      * EXEC -> runs every queued command in order and returns their replies as one RESP array.
      * Empty transaction -> "*0". No MULTI -> error.
+     * If a watched key was modified since WATCH, nothing runs and the reply is the null array "*-1".
+     * Watch state is cleared either way.
      *
      * The transaction is closed BEFORE running, so a repeated EXEC reports "EXEC without MULTI"
      * and the replay cannot re-queue anything. Each reply is already a full RESP value, so the
@@ -538,7 +564,10 @@ public class Redis {
         if (!session.isInTransaction()) return "-ERR EXEC without MULTI\r\n";
 
         List<String[]> queued = session.drainQueuedCommands();
+        boolean aborted = session.isDirty();      // a watched key was touched since WATCH
         session.endTransaction();
+        watchRegistry.unwatchAll(session);        // always clear watch state, aborted or not
+        if (aborted) return NULL_ARRAY;           // "*-1\r\n": queued commands are dropped, never run
 
         StringBuilder out = new StringBuilder("*").append(queued.size()).append("\r\n");
         for (String[] queuedTokens : queued) {
@@ -552,12 +581,13 @@ public class Redis {
      * Outside a transaction it is an error, like EXEC. endTransaction() already clears the flag
      * and releases the queue, so no session changes are needed. O(1), no locks (the session is
      * confined to this connection's thread). The discarded commands never ran, so the
-     * database is untouched.
+     * database is untouched. Also drops this connection's WATCHes, as real Redis does.
      */
     private static String discard(String[] tokens, ClientSession session) {
         if (tokens.length != 1) return "-ERR wrong number of arguments for 'discard' command\r\n";
         if (!session.isInTransaction()) return "-ERR DISCARD without MULTI\r\n";
         session.endTransaction();
+        watchRegistry.unwatchAll(session);
         return "+OK\r\n";
     }
 
@@ -567,12 +597,13 @@ public class Redis {
      * Must be called BEFORE MULTI: real Redis rejects it inside a transaction instead of queueing
      * it, which is why WATCH is in TRANSACTION_CONTROL (the connection loop runs it immediately).
      *
-     * This stage only acknowledges the command. Later stages will record each key's version in
-     * the session and compare at EXEC. O(1), no locks (the session is confined to one thread).
+     * Each key is recorded in the shared WatchRegistry; a later write to it by anyone marks this
+     * session dirty and EXEC then aborts. Cost is O(number of keys).
      */
     private static String watch(String[] tokens, ClientSession session) {
         if (tokens.length < 2) return "-ERR wrong number of arguments for 'watch' command\r\n";
         if (session.isInTransaction()) return "-ERR WATCH inside MULTI is not allowed\r\n";
+        for (int i = 1; i < tokens.length; i++) watchRegistry.watch(session, tokens[i]);
         return "+OK\r\n";
     }
 
