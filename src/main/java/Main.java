@@ -5,7 +5,7 @@ public class Main {
     public static void main(String[] args) {
         int defaultPort= 6379;
         for (int i =0 ;i< args.length; i++){
-            if (args[i].contains("--port")){
+            if (args[i].equalsIgnoreCase("--port")){
                 defaultPort= Integer.parseInt(args[++i]);
                 break;
             }
