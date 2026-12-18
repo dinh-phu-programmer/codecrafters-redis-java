@@ -37,6 +37,16 @@ public final class ClientSession {
         queuedCommands.add(tokens);
     }
 
+    /**
+     * Hands the queued commands to EXEC and empties the queue. Returns an immutable empty list
+     * when nothing was queued, so callers never null-check. Ownership transfers to the caller.
+     */
+    public List<String[]> drainQueuedCommands() {
+        List<String[]> drained = queuedCommands == null ? List.of() : queuedCommands;
+        queuedCommands = null;
+        return drained;
+    }
+
     /** EXEC/DISCARD: close the transaction, so a following EXEC reports "EXEC without MULTI". */
     public void endTransaction() {
         inTransaction = false;

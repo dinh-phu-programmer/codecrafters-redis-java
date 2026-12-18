@@ -58,22 +58,18 @@ public class Redis {
                         String[] tokens;
                         while ((tokens = readCommand(clientInputStr)) != null) {
                             String responseMessages = null;
-                            try {
-                                if (tokens != null && tokens.length > 0) {
-                                    String command = tokens[0].toUpperCase();
-                                    if (session.isInTransaction() && !TRANSACTION_CONTROL.contains(command)) {
-                                        // Inside MULTI: remember the command and acknowledge. Nothing is executed and the
-                                        // database is not touched until EXEC.
-                                        session.enqueue(tokens);
-                                        responseMessages = "+QUEUED\r\n";
-                                    } else {
-                                        responseMessages = dispatch(command, tokens, session);
-                                    }
+                            if (tokens != null && tokens.length > 0) {
+                                String command = tokens[0].toUpperCase();
+                                if (session.isInTransaction() && !TRANSACTION_CONTROL.contains(command)) {
+                                    // Inside MULTI: remember the command and acknowledge. Nothing is executed and the
+                                    // database is not touched until EXEC.
+                                    session.enqueue(tokens);
+                                    responseMessages = "+QUEUED\r\n";
                                 } else {
-                                    responseMessages = "-ERR unknown command\r\n";
+                                    responseMessages = dispatch(command, tokens, session);
                                 }
-                            } catch (NumberFormatException | IndexOutOfBoundsException | NoSuchElementException e) {
-                                responseMessages = "-ERR invalid arguments\r\n";
+                            } else {
+                                responseMessages = "-ERR unknown command\r\n";
                             }
                             clientOutputStr.write(responseMessages.getBytes(StandardCharsets.UTF_8));
 
@@ -99,30 +95,36 @@ public class Redis {
     }
 
     /**
-     * Routes one command to its handler. This was the inline switch in the connection loop.
-     * It is extracted so EXEC (next stage) can replay queued commands through the same code (DRY).
+     * Routes one command to its handler. Shared by the connection loop and EXEC (DRY).
+     * Also owns the argument-error handling, so a bad command gives a RESP error for itself only.
      */
     private String dispatch(String command, String[] tokens, ClientSession session) throws InterruptedException {
-        return switch (command) {
-            case "PING" -> "+PONG\r\n";
-            case "ECHO" -> "$" + utf8Length(tokens[1]) + "\r\n" + tokens[1] + "\r\n";
-            case "SET" -> set(tokens);
-            case "GET" -> get(tokens);
-            case "INCR" -> incr(tokens);
-            case "RPUSH" -> rpush(tokens);
-            case "LPUSH" -> lpush(tokens);
-            case "LRANGE" -> lrange(tokens);
-            case "LLEN" -> llen(tokens);
-            case "LPOP" -> lpop(tokens);
-            case "BLPOP" -> blpop(tokens);
-            case "TYPE" -> type(tokens);
-            case "XADD" -> xadd(tokens);
-            case "XRANGE" -> xrange(tokens);
-            case "XREAD" -> xread(tokens);   // NEW: read entries with ID strictly greater than the given one
-            case "MULTI" -> multi(tokens, session);   // begin a transaction
-            case "EXEC" -> exec(tokens, session);     // execute (for now: empty) transaction
-            default -> "-ERR unknown command\r\n";
-        };
+        try {
+            return switch (command) {
+                case "PING" -> "+PONG\r\n";
+                case "ECHO" -> "$" + utf8Length(tokens[1]) + "\r\n" + tokens[1] + "\r\n";
+                case "SET" -> set(tokens);
+                case "GET" -> get(tokens);
+                case "INCR" -> incr(tokens);
+                case "RPUSH" -> rpush(tokens);
+                case "LPUSH" -> lpush(tokens);
+                case "LRANGE" -> lrange(tokens);
+                case "LLEN" -> llen(tokens);
+                case "LPOP" -> lpop(tokens);
+                case "BLPOP" -> blpop(tokens);
+                case "TYPE" -> type(tokens);
+                case "XADD" -> xadd(tokens);
+                case "XRANGE" -> xrange(tokens);
+                case "XREAD" -> xread(tokens);   // NEW: read entries with ID strictly greater than the given one
+                case "MULTI" -> multi(tokens, session);   // begin a transaction
+                case "EXEC" -> exec(tokens, session);     // run the queued transaction
+                default -> "-ERR unknown command\r\n";
+            };
+        } catch (NumberFormatException | IndexOutOfBoundsException | NoSuchElementException e) {
+            // Bad arguments become a RESP error for THIS command only. Inside EXEC this keeps
+            // the remaining queued commands running instead of aborting the whole transaction.
+            return "-ERR invalid arguments\r\n";
+        }
     }
 
     private String xrange(String[] tokens) {
@@ -519,16 +521,28 @@ public class Redis {
     }
 
     /**
-     * EXEC -> error if no MULTI is open, otherwise closes the transaction.
-     * No commands are queued yet, so a successful EXEC returns the empty RESP array "*0".
-     * Next stage: execute the queued commands here and return their replies as the array.
-     * Closing the transaction first means a repeated EXEC gets "EXEC without MULTI".
+     * EXEC -> runs every queued command in order and returns their replies as one RESP array.
+     * Empty transaction -> "*0". No MULTI -> error.
+     *
+     * The transaction is closed BEFORE running, so a repeated EXEC reports "EXEC without MULTI"
+     * and the replay cannot re-queue anything. Each reply is already a full RESP value, so the
+     * array is just "*N" + the concatenated replies, built in one StringBuilder.
+     *
+     * Note: the commands run one by one without a global lock, so another connection can
+     * interleave between two of them. Real Redis runs a transaction atomically.
      */
-    private static String exec(String[] tokens, ClientSession session) {
+    private String exec(String[] tokens, ClientSession session) throws InterruptedException {
         if (tokens.length != 1) return "-ERR wrong number of arguments for 'exec' command\r\n";
         if (!session.isInTransaction()) return "-ERR EXEC without MULTI\r\n";
+
+        List<String[]> queued = session.drainQueuedCommands();
         session.endTransaction();
-        return "*0\r\n";
+
+        StringBuilder out = new StringBuilder("*").append(queued.size()).append("\r\n");
+        for (String[] queuedTokens : queued) {
+            out.append(dispatch(queuedTokens[0].toUpperCase(), queuedTokens, session));
+        }
+        return out.toString();
     }
 
     private static String set(String[] tokens) {
