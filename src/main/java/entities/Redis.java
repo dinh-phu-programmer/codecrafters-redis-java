@@ -50,6 +50,8 @@ public class Redis {
 
                     // Each client socket is closed when its task ends (client disconnect or error).
                     try (client) {
+                        // One session per connection: holds MULTI/EXEC state; never shared between clients.
+                        final ClientSession session = new ClientSession();
                         String[] tokens;
                         while ((tokens = readCommand(clientInputStr)) != null) {
                             String responseMessages = null;
@@ -72,8 +74,8 @@ public class Redis {
                                         case "XADD" -> xadd(tokens);
                                         case "XRANGE" -> xrange(tokens);
                                         case "XREAD" -> xread(tokens);   // NEW: read entries with ID strictly greater than the given one
-                                        case "MULTI" -> multi(tokens);   // NEW: begin a transaction (this stage only acknowledges it)
-                                        case "EXEC" -> exec(tokens);     // NEW: execute queued transaction (only the "no MULTI" case for now)
+                                        case "MULTI" -> multi(tokens, session);   // begin a transaction
+                                        case "EXEC" -> exec(tokens, session);     // execute (for now: empty) transaction
                                         default -> "-ERR unknown command\r\n";
                                     };
                                 } else {
@@ -487,36 +489,28 @@ public class Redis {
     }
 
     /**
-     * MULTI -> "+OK".
-     *
-     * Real Redis takes no arguments here, so extra tokens get the standard arity error.
-     * It is static and touches no shared state, so it needs no lock and costs O(1).
-     *
-     * Next stages (EXEC / DISCARD) need state per connection: an "in transaction" flag and a
-     * queue of commands. That state belongs in the client task's scope, not in a field of
-     * Redis, because Redis is shared by every connection. When we get there, the
-     * dispatch logic can be extracted into a command-handler/Command-pattern design.
-     * Doing that now would be over-engineering for a stage that only returns +OK.
+     * MULTI -> "+OK" and flags this connection as inside a transaction.
+     * A second MULTI inside a transaction is an error in real Redis, and the transaction stays open.
+     * O(1), no locks: the session is confined to this connection's thread.
      */
-    private static String multi(String[] tokens) {
+    private static String multi(String[] tokens, ClientSession session) {
         if (tokens.length != 1) return "-ERR wrong number of arguments for 'multi' command\r\n";
+        if (session.isInTransaction()) return "-ERR MULTI calls can not be nested\r\n";
+        session.beginTransaction();
         return "+OK\r\n";
     }
 
     /**
-     * EXEC -> error when no transaction is open.
-     *
-     * Right now MULTI keeps no per-connection state, so every EXEC counts as "EXEC without MULTI".
-     * Like multi(), this is static, lock-free and O(1).
-     *
-     * Next stage: the in-transaction flag and command queue will live in the connection task's
-     * scope (see the note on multi()). exec() will then take that connection state:
-     *   - flag not set -> return the error below (this branch stays as it is)
-     *   - flag set     -> run the queued commands and return them as a RESP array
+     * EXEC -> error if no MULTI is open, otherwise closes the transaction.
+     * No commands are queued yet, so a successful EXEC returns the empty RESP array "*0".
+     * Next stage: execute the queued commands here and return their replies as the array.
+     * Closing the transaction first means a repeated EXEC gets "EXEC without MULTI".
      */
-    private static String exec(String[] tokens) {
+    private static String exec(String[] tokens, ClientSession session) {
         if (tokens.length != 1) return "-ERR wrong number of arguments for 'exec' command\r\n";
-        return "-ERR EXEC without MULTI\r\n";
+        if (!session.isInTransaction()) return "-ERR EXEC without MULTI\r\n";
+        session.endTransaction();
+        return "*0\r\n";
     }
 
     private static String set(String[] tokens) {
