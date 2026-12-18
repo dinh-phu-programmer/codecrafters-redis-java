@@ -33,7 +33,7 @@ public class Redis {
     private static final String NULL_ARRAY = "*-1\r\n";
     // Commands that control the transaction itself. They must run immediately, even inside MULTI,
     // instead of being queued. Set.of gives O(1) lookup.
-    private static final Set<String> TRANSACTION_CONTROL = Set.of("MULTI", "EXEC", "DISCARD");
+    private static final Set<String> TRANSACTION_CONTROL = Set.of("MULTI", "EXEC", "DISCARD", "WATCH");
 
     public void operation() {
         // You can use print statements as follows for debugging, they'll be visible when running tests.
@@ -119,6 +119,7 @@ public class Redis {
                 case "MULTI" -> multi(tokens, session);   // begin a transaction
                 case "EXEC" -> exec(tokens, session);     // run the queued transaction
                 case "DISCARD" -> discard(tokens, session);   // abort the transaction
+                case "WATCH" -> watch(tokens, session);   // start watching keys (this stage only acknowledges it)
                 default -> "-ERR unknown command\r\n";
             };
         } catch (NumberFormatException | IndexOutOfBoundsException | NoSuchElementException e) {
@@ -557,6 +558,21 @@ public class Redis {
         if (tokens.length != 1) return "-ERR wrong number of arguments for 'discard' command\r\n";
         if (!session.isInTransaction()) return "-ERR DISCARD without MULTI\r\n";
         session.endTransaction();
+        return "+OK\r\n";
+    }
+
+    /**
+     * WATCH key [key ...] -> "+OK".
+     *
+     * Must be called BEFORE MULTI: real Redis rejects it inside a transaction instead of queueing
+     * it, which is why WATCH is in TRANSACTION_CONTROL (the connection loop runs it immediately).
+     *
+     * This stage only acknowledges the command. Later stages will record each key's version in
+     * the session and compare at EXEC. O(1), no locks (the session is confined to one thread).
+     */
+    private static String watch(String[] tokens, ClientSession session) {
+        if (tokens.length < 2) return "-ERR wrong number of arguments for 'watch' command\r\n";
+        if (session.isInTransaction()) return "-ERR WATCH inside MULTI is not allowed\r\n";
         return "+OK\r\n";
     }
 
