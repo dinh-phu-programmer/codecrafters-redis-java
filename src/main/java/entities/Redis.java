@@ -144,6 +144,7 @@ public class Redis {
                 case "EXEC" -> exec(tokens, session);     // run the queued transaction
                 case "DISCARD" -> discard(tokens, session);   // abort the transaction
                 case "WATCH" -> watch(tokens, session);   // start watching keys
+                case "UNWATCH" -> unwatch(tokens, session);   // stop watching all keys
                 default -> "-ERR unknown command\r\n";
             };
         } catch (NumberFormatException | IndexOutOfBoundsException | NoSuchElementException e) {
@@ -604,6 +605,20 @@ public class Redis {
         if (tokens.length < 2) return "-ERR wrong number of arguments for 'watch' command\r\n";
         if (session.isInTransaction()) return "-ERR WATCH inside MULTI is not allowed\r\n";
         for (int i = 1; i < tokens.length; i++) watchRegistry.watch(session, tokens[i]);
+        return "+OK\r\n";
+    }
+
+    /**
+     * UNWATCH -> "+OK". Stops watching every key and clears the dirty flag, so a later EXEC is
+     * not aborted by earlier modifications. Always succeeds, even if nothing was watched.
+     *
+     * Deliberately NOT in TRANSACTION_CONTROL: like real Redis, UNWATCH inside MULTI is queued
+     * and runs at EXEC. Reuses WatchRegistry.unwatchAll (DRY), the same cleanup as EXEC/DISCARD.
+     * Cost is O(watched keys) and needs no extra locking.
+     */
+    private static String unwatch(String[] tokens, ClientSession session) {
+        if (tokens.length != 1) return "-ERR wrong number of arguments for 'unwatch' command\r\n";
+        watchRegistry.unwatchAll(session);
         return "+OK\r\n";
     }
 
