@@ -38,12 +38,13 @@ public class Redis {
     private static final WatchRegistry watchRegistry = new WatchRegistry();
     // Commands that modify the key in tokens[1]; they dirty any connection watching that key.
     private static final Set<String> WRITE_COMMANDS = Set.of("SET", "INCR", "RPUSH", "LPUSH", "LPOP", "BLPOP", "XADD");
-    // Replication facts for INFO. Every server starts as a master for now; a later stage will pick
-    // SLAVE when --replicaof is given. Immutable, so sharing it between connection threads is safe.
-    private final ReplicationInfo replicationInfo = new ReplicationInfo(ReplicationInfo.Role.MASTER);
+    // Replication facts for INFO (role master/slave). Injected from Main, which builds it from the
+    // --replicaof flag. Immutable, so sharing it between connection threads is safe.
+    private final ReplicationInfo replicationInfo;
 
-    public Redis(int port) {
+    public Redis(int port, ReplicationInfo replicationInfo) {
         PORT = port;
+        this.replicationInfo = replicationInfo;
     }
 
     public void operation() {
