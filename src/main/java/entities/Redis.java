@@ -38,6 +38,9 @@ public class Redis {
     private static final WatchRegistry watchRegistry = new WatchRegistry();
     // Commands that modify the key in tokens[1]; they dirty any connection watching that key.
     private static final Set<String> WRITE_COMMANDS = Set.of("SET", "INCR", "RPUSH", "LPUSH", "LPOP", "BLPOP", "XADD");
+    // Replication facts for INFO. Every server starts as a master for now; a later stage will pick
+    // SLAVE when --replicaof is given. Immutable, so sharing it between connection threads is safe.
+    private final ReplicationInfo replicationInfo = new ReplicationInfo(ReplicationInfo.Role.MASTER);
 
     public Redis(int port) {
         PORT = port;
@@ -149,6 +152,7 @@ public class Redis {
                 case "DISCARD" -> discard(tokens, session);   // abort the transaction
                 case "WATCH" -> watch(tokens, session);   // start watching keys
                 case "UNWATCH" -> unwatch(tokens, session);   // stop watching all keys
+                case "INFO" -> info(tokens);   // server information, only the replication section for now
                 default -> "-ERR unknown command\r\n";
             };
         } catch (NumberFormatException | IndexOutOfBoundsException | NoSuchElementException e) {
@@ -156,6 +160,24 @@ public class Redis {
             // the remaining queued commands running instead of aborting the whole transaction.
             return "-ERR invalid arguments\r\n";
         }
+    }
+
+    /**
+     * INFO [section] -> bulk string with "key:value" lines.
+     *
+     * Only the replication section exists so far, so INFO with no argument (or "all"/"default"/
+     * "everything") also returns just that section. Any other section name returns an empty bulk
+     * string, which is what real Redis does for a section it doesn't know.
+     * O(1): the text is pre-rendered in ReplicationInfo.
+     */
+    private String info(String[] tokens) {
+        String section = tokens.length > 1 ? tokens[1] : "default";
+        String body = switch (section.toLowerCase()) {
+            case "replication", "default", "all", "everything" -> replicationInfo.render();
+            default -> "";
+        };
+        // Bulk string length is in bytes, so reuse utf8Length like the other handlers.
+        return "$" + utf8Length(body) + "\r\n" + body + "\r\n";
     }
 
     private String xrange(String[] tokens) {
