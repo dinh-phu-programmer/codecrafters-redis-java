@@ -1,5 +1,8 @@
 package entities;
 
+import java.security.SecureRandom;
+import java.util.HexFormat;
+
 /**
  * Immutable snapshot of this server's replication setup, used to answer "INFO replication".
  *
@@ -24,6 +27,22 @@ public final class ReplicationInfo {
         }
     }
 
+    // Shared and thread-safe; used only at startup, so its cost doesn't matter.
+    private static final SecureRandom RANDOM = new SecureRandom();
+    // The replication offset starts at 0 on boot: no bytes have been streamed to any replica yet.
+    private static final long INITIAL_OFFSET = 0L;
+
+    /**
+     * Creates a new replication ID: 40 hex characters (20 random bytes), the same shape real Redis
+     * uses. Hex digits are alphanumeric, so it satisfies "40-character alphanumeric string".
+     * A new ID per boot matches Redis, which resets its ID whenever it restarts.
+     */
+    private static String generateReplicationId() {
+        byte[] bytes = new byte[20];
+        RANDOM.nextBytes(bytes);
+        return HexFormat.of().formatHex(bytes);
+    }
+
     private final Role role;
     // Where the master lives. Only set for a replica (null for a master); the replication
     // handshake in a later stage will connect to it.
@@ -31,6 +50,8 @@ public final class ReplicationInfo {
     private final int masterPort;
     // Pre-rendered "# Replication" section (header + "key:value" lines, each ending in \r\n).
     private final String section;
+    // Identifies this server's dataset history; fixed for the lifetime of the process.
+    private final String replicationId;
 
     // Private: callers go through the named factories below, so an invalid combination
     // (e.g. a master with a master host) can't be created.
@@ -38,9 +59,14 @@ public final class ReplicationInfo {
         this.role = role;
         this.masterHost = masterHost;
         this.masterPort = masterPort;
-        // More fields (connected_slaves, master_replid, master_repl_offset...) will be appended
-        // here in later stages; the pre-rendering approach stays the same.
-        this.section = "# Replication\r\n" + "role:" + role.label + "\r\n";
+        this.replicationId = generateReplicationId();
+        // The section is pre-rendered once because every value in it is constant for now.
+        // When the offset starts growing (command propagation stage) it will become an AtomicLong
+        // and this line will move into render().
+        this.section = "# Replication\r\n"
+                + "role:" + role.label + "\r\n"
+                + "master_replid:" + replicationId + "\r\n"
+                + "master_repl_offset:" + INITIAL_OFFSET + "\r\n";
     }
 
     /** Default configuration: no --replicaof flag. */
@@ -63,6 +89,10 @@ public final class ReplicationInfo {
 
     public Role role() {
         return role;
+    }
+
+    public String replicationId() {
+        return replicationId;
     }
 
     /** The INFO "replication" section as plain text (not yet RESP-encoded). */
