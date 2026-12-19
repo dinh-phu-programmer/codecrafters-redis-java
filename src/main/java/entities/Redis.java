@@ -56,6 +56,13 @@ public class Redis {
             serverSocket = new ServerSocket(PORT);
             serverSocket.setReuseAddress(true);
 
+            // A replica (started with --replicaof) must handshake with its master. Done on a virtual
+            // thread AFTER our own socket is bound, so we keep serving clients while connecting
+            // and a slow or down master can't delay startup.
+            if (replicationInfo.role() == ReplicationInfo.Role.SLAVE) {
+                executor.submit(new ReplicaHandshake(replicationInfo.masterHost(), replicationInfo.masterPort()));
+            }
+
             while (true) {
                 final Socket client = serverSocket.accept();
                 final InputStream clientInputStr = new BufferedInputStream(client.getInputStream());
