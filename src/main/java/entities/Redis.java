@@ -162,6 +162,7 @@ public class Redis {
                 case "UNWATCH" -> unwatch(tokens, session);   // stop watching all keys
                 case "INFO" -> info(tokens);   // server information, only the replication section for now
                 case "REPLCONF" -> "+OK\r\n";
+                case "PSYNC" -> "+FULLRESYNC "+this.replicationInfo.replicationId()+" 0\r\n";
                 default -> "-ERR unknown command\r\n";
             };
         } catch (NumberFormatException | IndexOutOfBoundsException | NoSuchElementException e) {
