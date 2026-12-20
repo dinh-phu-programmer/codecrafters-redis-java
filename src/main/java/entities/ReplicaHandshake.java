@@ -47,8 +47,10 @@ public final class ReplicaHandshake implements Runnable {
 
             // Step 1: PING, sent as a RESP array (*1\r\n$4\r\nPING\r\n). The master answers +PONG.
             out.write(encodeCommand("PING"));
+            System.out.println("sending ping command to masters");
             out.flush();
             String reply = in.readLine();
+            System.out.println("reply from master: "+ reply);
             if (!"+PONG".equals(reply)) {
                 throw new IOException("Unexpected reply to PING from master: " + reply);
             }
