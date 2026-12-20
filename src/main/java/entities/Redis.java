@@ -60,7 +60,7 @@ public class Redis {
             // thread AFTER our own socket is bound, so we keep serving clients while connecting
             // and a slow or down master can't delay startup.
             if (replicationInfo.role() == ReplicationInfo.Role.SLAVE) {
-                executor.submit(new ReplicaHandshake(replicationInfo.masterHost(), replicationInfo.masterPort()));
+                executor.submit(new ReplicaHandshake(replicationInfo.masterHost(), replicationInfo.masterPort(), PORT));
             }
 
             while (true) {

@@ -13,7 +13,7 @@ import java.nio.charset.StandardCharsets;
  *
  * Handshake steps (one per stage):
  *   1. PING                  <- implemented here
- *   2. REPLCONF x2           <- later stage
+ *   2. REPLCONF x2           <- implemented here (listening-port, capa psync2)
  *   3. PSYNC                 <- later stage
  *
  * Single responsibility: only the conversation with the master. Redis.java just decides WHEN to
@@ -27,13 +27,17 @@ public final class ReplicaHandshake implements Runnable {
 
     private final String masterHost;
     private final int masterPort;
+    // The port THIS replica listens on. Sent via "REPLCONF listening-port" so the master can
+    // log/monitor it. It is not used for replication itself.
+    private final int listeningPort;
     // Kept open after the handshake: later stages continue on this same connection (REPLCONF,
     // PSYNC and then the stream of propagated commands). volatile = safely visible to other threads.
     private volatile Socket masterConnection;
 
-    public ReplicaHandshake(String masterHost, int masterPort) {
+    public ReplicaHandshake(String masterHost, int masterPort, int listeningPort) {
         this.masterHost = masterHost;
         this.masterPort = masterPort;
+        this.listeningPort = listeningPort;
     }
 
     @Override
@@ -46,16 +50,13 @@ public final class ReplicaHandshake implements Runnable {
                     new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
 
             // Step 1: PING, sent as a RESP array (*1\r\n$4\r\nPING\r\n). The master answers +PONG.
-            out.write(encodeCommand("PING"));
-            System.out.println("sending ping command to masters");
-            out.flush();
-            String reply = in.readLine();
-            System.out.println("reply from master: "+ reply);
-            if (!"+PONG".equals(reply)) {
-                throw new IOException("Unexpected reply to PING from master: " + reply);
-            }
+            sendAndExpect(out, in, "+PONG", "PING");
+            // Step 2a: tell the master which port we listen on. The master answers +OK.
+            sendAndExpect(out, in, "+OK", "REPLCONF", "listening-port", String.valueOf(listeningPort));
+            // Step 2b: announce our capabilities (psync2 hardcoded for now). The master answers +OK.
+            sendAndExpect(out, in, "+OK", "REPLCONF", "capa", "psync2");
 
-            masterConnection = socket; // success: keep the connection for the next handshake steps
+            masterConnection = socket; // success: PSYNC (next stage) continues on this connection
         } catch (IOException e) {
             // submit() would swallow the exception silently, so log it here, then free the socket.
             System.out.println("Replication handshake failed: " + e.getMessage());
@@ -64,6 +65,24 @@ public final class ReplicaHandshake implements Runnable {
             } catch (IOException ignored) {
                 // nothing more to do
             }
+        }
+    }
+
+    /**
+     * Sends one command and blocks until the master replies, then checks the reply line.
+     * The handshake is strictly request/response: the next command must not be sent before
+     * the previous reply arrives, so every step goes through this one method (DRY).
+     * Replies in this phase are all simple strings (one line), so readLine() is enough.
+     */
+    private static void sendAndExpect(OutputStream out, BufferedReader in,
+                                      String expectedReply, String... command) throws IOException {
+        out.write(encodeCommand(command));
+        System.out.println("sending " + command[0] + " command to master");
+        out.flush();
+        String reply = in.readLine();
+        System.out.println("reply from master: " + reply);
+        if (!expectedReply.equals(reply)) {
+            throw new IOException("Unexpected reply to " + command[0] + " from master: " + reply);
         }
     }
 
