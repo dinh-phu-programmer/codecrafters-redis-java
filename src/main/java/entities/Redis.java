@@ -41,6 +41,9 @@ public class Redis {
     // Replication facts for INFO (role master/slave). Injected from Main, which builds it from the
     // --replicaof flag. Immutable, so sharing it between connection threads is safe.
     private final ReplicationInfo replicationInfo;
+    // Prefix of the PSYNC reply. Once a connection has been sent this, the RDB snapshot MUST follow
+    // on the same connection, before any other reply.
+    private static final String FULLRESYNC_PREFIX = "+FULLRESYNC";
 
     public Redis(int port, ReplicationInfo replicationInfo) {
         PORT = port;
@@ -92,6 +95,13 @@ public class Redis {
                                 responseMessages = "-ERR unknown command\r\n";
                             }
                             clientOutputStr.write(responseMessages.getBytes(StandardCharsets.UTF_8));
+                            // Full resync is two steps: the +FULLRESYNC line above, then the RDB snapshot.
+                            // The RDB is binary, so it is written as raw bytes rather than as a String.
+                            // Checking the reply (not the command name) means a PSYNC that was queued
+                            // inside MULTI (reply "+QUEUED") correctly gets no RDB.
+                            if (responseMessages.startsWith(FULLRESYNC_PREFIX)) {
+                                clientOutputStr.write(EmptyRdb.payload());
+                            }
 
                         }
                     } catch (Exception e) {
