@@ -14,7 +14,7 @@ import java.nio.charset.StandardCharsets;
  * Handshake steps (one per stage):
  *   1. PING                  <- implemented here
  *   2. REPLCONF x2           <- implemented here (listening-port, capa psync2)
- *   3. PSYNC                 <- later stage
+ *   3. PSYNC                 <- implemented here (PSYNC ? -1)
  *
  * Single responsibility: only the conversation with the master. Redis.java just decides WHEN to
  * start it (when the server is a replica) and runs it on a background thread, so a slow or
@@ -55,8 +55,13 @@ public final class ReplicaHandshake implements Runnable {
             sendAndExpect(out, in, "+OK", "REPLCONF", "listening-port", String.valueOf(listeningPort));
             // Step 2b: announce our capabilities (psync2 hardcoded for now). The master answers +OK.
             sendAndExpect(out, in, "+OK", "REPLCONF", "capa", "psync2");
+            // Step 3: ask for a full sync. "?" = we don't know the master's replication ID yet,
+            // "-1" = we have no data/offset yet. The master answers "+FULLRESYNC <replid> 0".
+            // The reply is only logged for now; a later stage will parse the ID/offset and
+            // read the RDB file that follows.
+            sendAndExpect(out, in, "+FULLRESYNC", "PSYNC", "?", "-1");
 
-            masterConnection = socket; // success: PSYNC (next stage) continues on this connection
+            masterConnection = socket; // success: the replica now receives the master's RDB + commands
         } catch (IOException e) {
             // submit() would swallow the exception silently, so log it here, then free the socket.
             System.out.println("Replication handshake failed: " + e.getMessage());
@@ -73,15 +78,18 @@ public final class ReplicaHandshake implements Runnable {
      * The handshake is strictly request/response: the next command must not be sent before
      * the previous reply arrives, so every step goes through this one method (DRY).
      * Replies in this phase are all simple strings (one line), so readLine() is enough.
+     * The check is a PREFIX match because PSYNC's reply carries variable data
+     * ("+FULLRESYNC <replid> <offset>"); for PING/REPLCONF the prefix is the whole reply
+     * ("+PONG", "+OK"), so the one helper still serves every step (DRY).
      */
     private static void sendAndExpect(OutputStream out, BufferedReader in,
-                                      String expectedReply, String... command) throws IOException {
+                                      String expectedPrefix, String... command) throws IOException {
         out.write(encodeCommand(command));
         System.out.println("sending " + command[0] + " command to master");
         out.flush();
         String reply = in.readLine();
         System.out.println("reply from master: " + reply);
-        if (!expectedReply.equals(reply)) {
+        if (reply == null || !reply.startsWith(expectedPrefix)) { // null = master closed the connection
             throw new IOException("Unexpected reply to " + command[0] + " from master: " + reply);
         }
     }
