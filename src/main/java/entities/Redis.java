@@ -1,5 +1,7 @@
 package entities;
 
+import interfaces.Connection;
+
 import java.io.*;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -45,6 +47,8 @@ public class Redis {
     // on the same connection, before any other reply.
     private static final String FULLRESYNC_PREFIX = "+FULLRESYNC";
 
+    private final ReplicaRegistry registry = new ReplicaRegistry();
+
     public Redis(int port, ReplicationInfo replicationInfo) {
         PORT = port;
         this.replicationInfo = replicationInfo;
@@ -77,6 +81,7 @@ public class Redis {
                     // Declared before the try so the finally block can clean up its watches.
                     final ClientSession session = new ClientSession();
                     // Each client socket is closed when its task ends (client disconnect or error).
+                    Connection connection = null;
                     try (client) {
                         String[] tokens;
                         while ((tokens = readCommand(clientInputStr)) != null) {
@@ -101,6 +106,11 @@ public class Redis {
                             // inside MULTI (reply "+QUEUED") correctly gets no RDB.
                             if (responseMessages.startsWith(FULLRESYNC_PREFIX)) {
                                 clientOutputStr.write(EmptyRdb.payload());
+
+                                connection = new ReplicaConnection(clientOutputStr);
+                                registry.register(connection);
+
+                                connection.startStream();
                             }
 
                         }
@@ -110,6 +120,9 @@ public class Redis {
                     } finally {
                         // Connection is gone: stop watching so dead sessions don't pile up in the registry.
                         watchRegistry.unwatchAll(session);
+                        if (connection != null){
+                            registry.unRegister(connection);
+                        }
                     }
                 });
             }
@@ -136,11 +149,15 @@ public class Redis {
     private String dispatch(String command, String[] tokens, ClientSession session) throws InterruptedException {
         if (tokens.length < 2 || !WRITE_COMMANDS.contains(command)) return route(command, tokens, session);
         watchRegistry.touch(tokens[1]);
+        String reply;
         try {
-            return route(command, tokens, session);
+            reply = route(command, tokens, session);
         } finally {
             watchRegistry.touch(tokens[1]);
         }
+
+        this.registry.propagate(tokens);
+        return reply;
     }
 
     /**
@@ -172,7 +189,7 @@ public class Redis {
                 case "UNWATCH" -> unwatch(tokens, session);   // stop watching all keys
                 case "INFO" -> info(tokens);   // server information, only the replication section for now
                 case "REPLCONF" -> "+OK\r\n";
-                case "PSYNC" -> "+FULLRESYNC "+this.replicationInfo.replicationId()+" 0\r\n";
+                case "PSYNC" -> "+FULLRESYNC " + this.replicationInfo.replicationId() + " 0\r\n";
                 default -> "-ERR unknown command\r\n";
             };
         } catch (NumberFormatException | IndexOutOfBoundsException | NoSuchElementException e) {
@@ -184,7 +201,7 @@ public class Redis {
 
     /**
      * INFO [section] -> bulk string with "key:value" lines.
-     *
+     * <p>
      * Only the replication section exists so far, so INFO with no argument (or "all"/"default"/
      * "everything") also returns just that section. Any other section name returns an empty bulk
      * string, which is what real Redis does for a section it doesn't know.
@@ -229,7 +246,7 @@ public class Redis {
 
     /**
      * XREAD [BLOCK milliseconds] STREAMS key [key ...] id [id ...]
-     *
+     * <p>
      * Without BLOCK: returns immediately (data or null array).
      * With BLOCK ms>0: waits up to ms for an entry newer than the given ID, else null array.
      * With BLOCK 0:    waits indefinitely, as real Redis does.
@@ -332,7 +349,7 @@ public class Redis {
 
     /**
      * Returns a snapshot of all entries whose ID is strictly greater than {@code after}.
-     *
+     * <p>
      * Entries are stored in strictly increasing ID order (XADD enforces it), so we binary search for
      * the first entry with id > after: O(log n) instead of scanning the whole stream. The lock is
      * the same monitor XADD uses; we only hold it long enough to copy the matching tail, so
@@ -568,7 +585,9 @@ public class Redis {
         return stringStore.get(tokens[1]);
     }
 
-    /** INCR key -> RESP integer with the new value, or a Redis-style error. */
+    /**
+     * INCR key -> RESP integer with the new value, or a Redis-style error.
+     */
     private static String incr(String[] tokens) {
         if (tokens.length != 2) return "-ERR wrong number of arguments for 'incr' command\r\n";
         try {
@@ -598,11 +617,11 @@ public class Redis {
      * Empty transaction -> "*0". No MULTI -> error.
      * If a watched key was modified since WATCH, nothing runs and the reply is the null array "*-1".
      * Watch state is cleared either way.
-     *
+     * <p>
      * The transaction is closed BEFORE running, so a repeated EXEC reports "EXEC without MULTI"
      * and the replay cannot re-queue anything. Each reply is already a full RESP value, so the
      * array is just "*N" + the concatenated replies, built in one StringBuilder.
-     *
+     * <p>
      * Note: the commands run one by one without a global lock, so another connection can
      * interleave between two of them. Real Redis runs a transaction atomically.
      */
@@ -640,10 +659,10 @@ public class Redis {
 
     /**
      * WATCH key [key ...] -> "+OK".
-     *
+     * <p>
      * Must be called BEFORE MULTI: real Redis rejects it inside a transaction instead of queueing
      * it, which is why WATCH is in TRANSACTION_CONTROL (the connection loop runs it immediately).
-     *
+     * <p>
      * Each key is recorded in the shared WatchRegistry; a later write to it by anyone marks this
      * session dirty and EXEC then aborts. Cost is O(number of keys).
      */
@@ -657,7 +676,7 @@ public class Redis {
     /**
      * UNWATCH -> "+OK". Stops watching every key and clears the dirty flag, so a later EXEC is
      * not aborted by earlier modifications. Always succeeds, even if nothing was watched.
-     *
+     * <p>
      * Deliberately NOT in TRANSACTION_CONTROL: like real Redis, UNWATCH inside MULTI is queued
      * and runs at EXEC. Reuses WatchRegistry.unwatchAll (DRY), the same cleanup as EXEC/DISCARD.
      * Cost is O(watched keys) and needs no extra locking.
