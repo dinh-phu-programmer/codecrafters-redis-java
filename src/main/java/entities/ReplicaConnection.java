@@ -67,8 +67,7 @@ public class ReplicaConnection implements Connection {
         closed = true;
 
         try {
-            this.out.close();
-        } catch (IOException e) {
+            this.out.close();} catch (IOException e) {
             // Best-effort cleanup. Throwing here (it is called from finally blocks) would skip
             // ReplicaRegistry.unRegister's remove() and leak a dead replica in the registry,
             // which is what happens when closing a replica that was cut off for being too slow.
