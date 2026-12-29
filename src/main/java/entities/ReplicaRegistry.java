@@ -2,7 +2,6 @@ package entities;
 
 import interfaces.Connection;
 import interfaces.Registry;
-import protocol.RespCodec;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -33,7 +32,12 @@ public class ReplicaRegistry implements Registry<Connection> {
         // Fast path: skip RESP encoding and allocation completely when no replicas are connected.
         if (replicas.isEmpty() || tokens == null || tokens.length == 0) return;
 
-        byte[] payload = RespCodec.encodeCommand(tokens);
+        byte[] payload = null;
+        try {
+            payload = encode(tokens);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
         for (Connection replica : replicas) {
             replica.queue(payload);
         }
