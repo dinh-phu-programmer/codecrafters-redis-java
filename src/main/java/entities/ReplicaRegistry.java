@@ -2,6 +2,7 @@ package entities;
 
 import interfaces.Connection;
 import interfaces.Registry;
+import protocol.RespCodec;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -21,23 +22,20 @@ public class ReplicaRegistry implements Registry<Connection> {
 
     @Override
     public void unRegister(Connection connection) {
+        // Guard against null so unexpected/early disconnects never throw NPE.
+        if (connection == null) return;
         connection.clear();
         replicas.remove(connection);
     }
 
     @Override
     public void propagate(String[] tokens) {
+        // Fast path: skip RESP encoding and allocation completely when no replicas are connected.
+        if (replicas.isEmpty() || tokens == null || tokens.length == 0) return;
 
-        byte[] payload = null;
-        try {
-            payload = encode(tokens);
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
-        synchronized (replicas){
-            for (Connection replica : replicas){
-                replica.queue(payload);
-            }
+        byte[] payload = RespCodec.encodeCommand(tokens);
+        for (Connection replica : replicas) {
+            replica.queue(payload);
         }
 
     }
