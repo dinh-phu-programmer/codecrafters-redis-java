@@ -166,6 +166,9 @@ public class Redis {
      */
     private String route(String command, String[] tokens, ClientSession session) throws InterruptedException {
         try {
+            if (this.replicationInfo.role() == ReplicationInfo.Role.SLAVE){
+                System.out.println("receive command from master: "+ command);
+            }
             return switch (command) {
                 case "PING" -> "+PONG\r\n";
                 case "ECHO" -> "$" + utf8Length(tokens[1]) + "\r\n" + tokens[1] + "\r\n";

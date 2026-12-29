@@ -51,8 +51,10 @@ public class ReplicaConnection implements Connection {
                 while ((payload = queue.poll()) != null) {
                     if (payload == STOP) return;
                     queuedBytes.addAndGet(-payload.length);
+                    System.out.println("write to replica: "+ payload);
                     out.write(payload);
                 }
+                System.out.println("write to replica: "+ payload);
                 out.flush();
             }
         } catch (Exception e) {
