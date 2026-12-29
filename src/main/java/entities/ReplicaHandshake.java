@@ -1,24 +1,30 @@
 package entities;
 
-import java.io.BufferedReader;
+import interfaces.CommandProcessor;
+import protocol.RespCodec;
+
+import java.io.BufferedInputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.nio.charset.StandardCharsets;
+import java.util.Objects;
 
 /**
- * Replica side of the replication handshake: connects to the master and talks to it.
+ * Replica side of the replication link: connects to the master, performs the handshake,
+ * consumes the initial RDB snapshot, and then continuously applies propagated write commands.
  *
- * Handshake steps (one per stage):
- *   1. PING                  <- implemented here
- *   2. REPLCONF x2           <- implemented here (listening-port, capa psync2)
- *   3. PSYNC                 <- implemented here (PSYNC ? -1)
+ * Lifecycle on the single TCP connection to the master:
+ *   1. PING                     -> expects +PONG
+ *   2. REPLCONF listening-port  -> expects +OK
+ *   3. REPLCONF capa psync2     -> expects +OK
+ *   4. PSYNC ? -1               -> expects +FULLRESYNC <replid> <offset>
+ *   5. RDB snapshot             -> $<len>\r\n<raw binary bytes> (no trailing \r\n)
+ *   6. Propagated commands      -> RESP arrays applied locally with NO reply sent back to master
  *
- * Single responsibility: only the conversation with the master. Redis.java just decides WHEN to
- * start it (when the server is a replica) and runs it on a background thread, so a slow or
- * unreachable master never blocks the replica from serving its own clients.
+ * Single responsibility: owns the master TCP connection and protocol loop, delegating command
+ * execution to a CommandProcessor so this class remains independent of Redis internals.
  */
 public final class ReplicaHandshake implements Runnable {
 
@@ -27,84 +33,76 @@ public final class ReplicaHandshake implements Runnable {
 
     private final String masterHost;
     private final int masterPort;
-    // The port THIS replica listens on. Sent via "REPLCONF listening-port" so the master can
-    // log/monitor it. It is not used for replication itself.
+    // The port THIS replica listens on, advertised via "REPLCONF listening-port".
     private final int listeningPort;
-    // Kept open after the handshake: later stages continue on this same connection (REPLCONF,
-    // PSYNC and then the stream of propagated commands). volatile = safely visible to other threads.
+    // Callback that applies each propagated command to the replica's local state.
+    private final CommandProcessor commandProcessor;
+    // Kept visible while the replication stream is active.
     private volatile Socket masterConnection;
 
-    public ReplicaHandshake(String masterHost, int masterPort, int listeningPort) {
+    public ReplicaHandshake(String masterHost, int masterPort, int listeningPort,
+                            CommandProcessor commandProcessor) {
         this.masterHost = masterHost;
         this.masterPort = masterPort;
         this.listeningPort = listeningPort;
+        this.commandProcessor = Objects.requireNonNull(commandProcessor, "commandProcessor must not be null");
     }
 
     @Override
     public void run() {
-        Socket socket = new Socket();
-        try {
+        // try-with-resources ensures the socket is always closed when the stream ends or fails.
+        try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(masterHost, masterPort), CONNECT_TIMEOUT_MS);
             OutputStream out = socket.getOutputStream();
-            BufferedReader in = new BufferedReader(
-                    new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+            // Use a single raw BufferedInputStream for the entire connection lifetime.
+            // Never wrap in BufferedReader: it pre-buffers characters and corrupts binary RDB bytes.
+            BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
 
-            // Step 1: PING, sent as a RESP array (*1\r\n$4\r\nPING\r\n). The master answers +PONG.
+            // Step 1: PING -> +PONG
             sendAndExpect(out, in, "+PONG", "PING");
-            // Step 2a: tell the master which port we listen on. The master answers +OK.
+            // Step 2a: REPLCONF listening-port <port> -> +OK
             sendAndExpect(out, in, "+OK", "REPLCONF", "listening-port", String.valueOf(listeningPort));
-            // Step 2b: announce our capabilities (psync2 hardcoded for now). The master answers +OK.
+            // Step 2b: REPLCONF capa psync2 -> +OK
             sendAndExpect(out, in, "+OK", "REPLCONF", "capa", "psync2");
-            // Step 3: ask for a full sync. "?" = we don't know the master's replication ID yet,
-            // "-1" = we have no data/offset yet. The master answers "+FULLRESYNC <replid> 0".
-            // The reply is only logged for now; a later stage will parse the ID/offset and
-            // read the RDB file that follows.
+            // Step 3: PSYNC ? -1 -> +FULLRESYNC <replid> <offset>
             sendAndExpect(out, in, "+FULLRESYNC", "PSYNC", "?", "-1");
 
-            masterConnection = socket; // success: the replica now receives the master's RDB + commands
-        } catch (IOException e) {
-            // submit() would swallow the exception silently, so log it here, then free the socket.
-            System.out.println("Replication handshake failed: " + e.getMessage());
-            try {
-                socket.close();
-            } catch (IOException ignored) {
-                // nothing more to do
+            // Step 4: Drain the RDB snapshot ($<len>\r\n<bytes>) before reading propagated commands.
+            RespCodec.skipRdbSnapshot(in);
+            masterConnection = socket;
+
+            // Step 5: Continuously read and apply propagated commands from the master.
+            // Multiple commands may arrive in one TCP segment; BufferedInputStream + RespCodec
+            // parse them sequentially without losing framing. Responses are NOT sent back to master.
+            String[] tokens;
+            while ((tokens = RespCodec.readCommand(in)) != null) {
+                if (tokens.length == 0) continue;
+                commandProcessor.process(tokens);
             }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            System.out.println("Replication stream interrupted");
+        } catch (IOException e) {
+            System.out.println("Replication connection failed: " + e.getMessage());
+        } finally {
+            masterConnection = null;
         }
     }
 
     /**
-     * Sends one command and blocks until the master replies, then checks the reply line.
-     * The handshake is strictly request/response: the next command must not be sent before
-     * the previous reply arrives, so every step goes through this one method (DRY).
-     * Replies in this phase are all simple strings (one line), so readLine() is enough.
-     * The check is a PREFIX match because PSYNC's reply carries variable data
-     * ("+FULLRESYNC <replid> <offset>"); for PING/REPLCONF the prefix is the whole reply
-     * ("+PONG", "+OK"), so the one helper still serves every step (DRY).
+     * Sends one handshake command and blocks until the master replies with a matching single-line
+     * simple string prefix. Uses RespCodec.readLine on the raw BufferedInputStream so no bytes
+     * belonging to the subsequent RDB payload are decoded as characters.
      */
-    private static void sendAndExpect(OutputStream out, BufferedReader in,
+    private static void sendAndExpect(OutputStream out, InputStream in,
                                       String expectedPrefix, String... command) throws IOException {
-        out.write(encodeCommand(command));
+        out.write(RespCodec.encodeArray(command));
         System.out.println("sending " + command[0] + " command to master");
         out.flush();
-        String reply = in.readLine();
+        String reply = RespCodec.readLine(in);
         System.out.println("reply from master: " + reply);
-        if (reply == null || !reply.startsWith(expectedPrefix)) { // null = master closed the connection
+        if (reply == null || !reply.startsWith(expectedPrefix)) {
             throw new IOException("Unexpected reply to " + command[0] + " from master: " + reply);
         }
-    }
-
-    /**
-     * Encodes a command as a RESP array of bulk strings: "*<count>\r\n" then, per part,
-     * "$<byte length>\r\n<part>\r\n". Lengths are in UTF-8 bytes, not Java chars.
-     * Shared by every handshake step (PING now, REPLCONF/PSYNC later), so it is written once (DRY).
-     */
-    private static byte[] encodeCommand(String... parts) {
-        StringBuilder out = new StringBuilder("*").append(parts.length).append("\r\n");
-        for (String part : parts) {
-            out.append('$').append(part.getBytes(StandardCharsets.UTF_8).length).append("\r\n")
-                    .append(part).append("\r\n");
-        }
-        return out.toString().getBytes(StandardCharsets.UTF_8);
     }
 }

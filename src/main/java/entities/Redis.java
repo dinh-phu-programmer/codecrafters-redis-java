@@ -1,6 +1,7 @@
 package entities;
 
 import interfaces.Connection;
+import protocol.RespCodec;
 
 import java.io.*;
 import java.net.ServerSocket;
@@ -67,7 +68,15 @@ public class Redis {
             // thread AFTER our own socket is bound, so we keep serving clients while connecting
             // and a slow or down master can't delay startup.
             if (replicationInfo.role() == ReplicationInfo.Role.SLAVE) {
-                executor.submit(new ReplicaHandshake(replicationInfo.masterHost(), replicationInfo.masterPort(), PORT));
+                // Dedicated session confined to the master replication thread; propagated commands
+                // reuse executeCommand() so replica state updates identically to client writes,
+                // while discarding the RESP reply so nothing is written back to the master.
+                final ClientSession masterSession = new ClientSession();
+                executor.submit(new ReplicaHandshake(
+                        replicationInfo.masterHost(),
+                        replicationInfo.masterPort(),
+                        PORT,
+                        tokens -> executeCommand(tokens, masterSession)));
             }
 
             while (true) {
@@ -84,21 +93,8 @@ public class Redis {
                     Connection connection = null;
                     try (client) {
                         String[] tokens;
-                        while ((tokens = readCommand(clientInputStr)) != null) {
-                            String responseMessages = null;
-                            if (tokens != null && tokens.length > 0) {
-                                String command = tokens[0].toUpperCase();
-                                if (session.isInTransaction() && !TRANSACTION_CONTROL.contains(command)) {
-                                    // Inside MULTI: remember the command and acknowledge. Nothing is executed and the
-                                    // database is not touched until EXEC.
-                                    session.enqueue(tokens);
-                                    responseMessages = "+QUEUED\r\n";
-                                } else {
-                                    responseMessages = dispatch(command, tokens, session);
-                                }
-                            } else {
-                                responseMessages = "-ERR unknown command\r\n";
-                            }
+                        while ((tokens = RespCodec.readCommand(clientInputStr)) != null) {
+                            String responseMessages = executeCommand(tokens, session);
                             clientOutputStr.write(responseMessages.getBytes(StandardCharsets.UTF_8));
                             // Full resync is two steps: the +FULLRESYNC line above, then the RDB snapshot.
                             // The RDB is binary, so it is written as raw bytes rather than as a String.
@@ -141,6 +137,25 @@ public class Redis {
     }
 
     /**
+     * Shared command-execution entry point for both client connections and master-propagated
+     * commands (DRY). Handles MULTI queuing when a session is in a transaction, and delegates
+     * immediate execution to dispatch().
+     */
+    private String executeCommand(String[] tokens, ClientSession session) throws InterruptedException {
+        if (tokens == null || tokens.length == 0) {
+            return "-ERR unknown command\r\n";
+        }
+        String command = tokens[0].toUpperCase();
+        if (session.isInTransaction() && !TRANSACTION_CONTROL.contains(command)) {
+            // Inside MULTI: remember the command and acknowledge. Nothing is executed and the
+            // database is not touched until EXEC.
+            session.enqueue(tokens);
+            return "+QUEUED\r\n";
+        }
+        return dispatch(command, tokens, session);
+    }
+
+    /**
      * Entry point for running one command. For writes it flags watchers of the key both before
      * and after the change: touching only after would let an EXEC slip in between the write and
      * the touch, touching only before would let a WATCH slip in between the touch and the write.
@@ -166,9 +181,6 @@ public class Redis {
      */
     private String route(String command, String[] tokens, ClientSession session) throws InterruptedException {
         try {
-            if (this.replicationInfo.role() == ReplicationInfo.Role.SLAVE){
-                System.out.println("receive command from master: "+ command);
-            }
             return switch (command) {
                 case "PING" -> "+PONG\r\n";
                 case "ECHO" -> "$" + utf8Length(tokens[1]) + "\r\n" + tokens[1] + "\r\n";
@@ -721,54 +733,5 @@ public class Redis {
      */
     private static int utf8Length(String value) {
         return value.getBytes(StandardCharsets.UTF_8).length;
-    }
-
-    /**
-     * Reads exactly one command from the stream, however the bytes were split across read() calls
-     * (partial, large or pipelined commands). Returns null when the client closed the connection.
-     */
-    private String[] readCommand(InputStream in) throws IOException {
-        String line = readLine(in);
-        while (line != null && line.isEmpty()) {
-            line = readLine(in); // skip blank lines
-        }
-        if (line == null) return null;
-
-        if (line.startsWith("*")) {
-            int numElements = Integer.parseInt(line.substring(1));
-            String[] tokens = new String[numElements];
-            for (int i = 0; i < numElements; i++) {
-                String header = readLine(in);
-                if (header == null || !header.startsWith("$")) {
-                    throw new IOException("Protocol error: expected bulk string");
-                }
-                int length = Integer.parseInt(header.substring(1));
-                byte[] data = in.readNBytes(length);
-                if (data.length < length || in.read() != '\r' || in.read() != '\n') {
-                    throw new IOException("Protocol error: truncated bulk string");
-                }
-                tokens[i] = new String(data, StandardCharsets.UTF_8);
-            }
-            return tokens;
-        }
-        // inline command, e.g. "PING"
-        return line.trim().split("\\s+");
-    }
-
-    /**
-     * Reads up to the next \n and strips the trailing \r\n. Returns null at end of stream.
-     */
-    private String readLine(InputStream in) throws IOException {
-        ByteArrayOutputStream line = new ByteArrayOutputStream();
-        int b;
-        while ((b = in.read()) != -1) {
-            if (b == '\n') {
-                byte[] bytes = line.toByteArray();
-                int end = bytes.length > 0 && bytes[bytes.length - 1] == '\r' ? bytes.length - 1 : bytes.length;
-                return new String(bytes, 0, end, StandardCharsets.UTF_8);
-            }
-            line.write(b);
-        }
-        return line.size() == 0 ? null : line.toString(StandardCharsets.UTF_8);
     }
 }
